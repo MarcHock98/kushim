@@ -1,8 +1,8 @@
 """Entwicklungsauftrag (P7 Stufe 2, „Werkstatt“): Schema, strenge Prüfung und Ablage der Vorschläge von `entwickle`.
 
 Claude legt über das Werkzeug `entwickle` nur einen VORSCHLAG ab. Ausgeführt wird damit nichts: Der Nutzer liest den genauen
-Text im kushim-Fenster und nimmt ihn per Klick an oder lehnt ihn ab (nie per Stimme). Erst ein späteres Paket startet nach der
-Annahme das sichtbare Werkstatt-Fenster.
+Text im kushim-Fenster und nimmt ihn per Klick an oder lehnt ihn ab (nie per Stimme). Erst nach der Annahme startet
+`werkstatt.decide` (api/werkstatt_api.py) das sichtbare Werkstatt-Fenster (werkstatt/launch.py).
 
 Form (nur diese vier Felder):
     {"titel": Text ≤ 80, "ziel": Text ≤ 1200, "art": rezept|simulation|baustein|ansicht|sonstiges, "abnahme": [1 bis 8 Texte, je ≤ 200]}
@@ -24,7 +24,9 @@ Fehler: `AuftragError(code, grund)` mit festen Codes (`bad_auftrag`, `too_large`
 
 Ablage: `AuftragStore` (Bridge, im Sprachprozess) hält höchstens MAX_OFFEN offene Vorschläge; ein weiterer wird abgewiesen
 (der Channel sagt Claude dann „voll“), ältere werden nie verdrängt. Angenommene bleiben zur Anzeige (höchstens MAX_ANGENOMMEN),
-ihr Hash zusätzlich in `angenommen(id)` für den Starter der Werkstatt. Nur Standardbibliothek.
+ihr Hash zusätzlich in `angenommen(id)` für den Starter der Werkstatt. Nach einem Notaus (`verfallen_lassen`) gelten
+angenommene, aber noch nicht gestartete Aufträge als verfallen: `angenommen(id)` liefert für sie None, die Anzeige verliert
+sie, und dieselbe id wird nicht wieder angenommen. Gestartete (`gestartet(id)`) bleiben. Nur Standardbibliothek.
 """
 from __future__ import annotations
 
@@ -314,13 +316,15 @@ class AuftragStore:
         self._lock = threading.Lock()
         self._items: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._accepted: OrderedDict[str, str] = OrderedDict()   # id → Hash aller angenommenen (für den Starter der Werkstatt)
+        self._started: OrderedDict[str, None] = OrderedDict()   # angenommene, deren Werkstatt-Fenster gestartet wurde
+        self._expired: OrderedDict[str, None] = OrderedDict()   # nach einem Notaus verfallene ids (nie wieder annehmen)
         self.refused = 0                                 # wegen MAX_OFFEN abgewiesene neue Vorschläge (ältere bleiben)
 
     def put(self, entry: dict[str, Any]) -> bool:
         """Legt einen geprüften Vorschlag (aus `check_stored`) als offen ab. False, wenn die id schon bekannt ist oder schon
         MAX_OFFEN offen sind: Ein neuer Vorschlag verdrängt nie einen älteren, den der Nutzer vielleicht schon liest."""
         with self._lock:
-            if entry["id"] in self._items or entry["id"] in self._accepted:
+            if entry["id"] in self._items or entry["id"] in self._accepted or entry["id"] in self._expired:
                 return False
             if sum(1 for v in self._items.values() if v["status"] == "offen") >= MAX_OFFEN:
                 self.refused += 1
@@ -370,6 +374,33 @@ class AuftragStore:
             for old in done[:-MAX_ANGENOMMEN]:
                 del self._items[old]
             return True
+
+    def gestartet(self, aid: str) -> bool:
+        """Das Werkstatt-Fenster für den angenommenen Auftrag `aid` läuft: Ein späterer Notaus lässt ihn nicht verfallen (das
+        Fenster beendet der Notaus-Wächter). False, wenn `aid` nicht angenommen ist."""
+        with self._lock:
+            if not isinstance(aid, str) or aid not in self._accepted:
+                return False
+            self._started[aid] = None
+            while len(self._started) > MAX_GEMERKT:
+                self._started.popitem(last=False)
+            return True
+
+    def verfallen_lassen(self) -> int:
+        """Notaus: angenommene, aber noch nicht gestartete Aufträge verfallen (sicherer als ein späterer Start nach dem
+        Aufheben). `angenommen(id)` liefert für sie danach None, sie fallen aus der Anzeige, dieselbe id wird nie wieder
+        angenommen. Gibt die Zahl der verfallenen zurück."""
+        with self._lock:
+            ids = [i for i in self._accepted if i not in self._started]
+            for i in ids:
+                del self._accepted[i]
+                self._expired[i] = None
+                v = self._items.get(i)
+                if v is not None and v["status"] == "angenommen":
+                    del self._items[i]
+            while len(self._expired) > MAX_GEMERKT:
+                self._expired.popitem(last=False)
+            return len(ids)
 
     def clear_open(self) -> int:
         """Notaus: alle offenen verwerfen (angenommene bleiben nur zur Anzeige)."""

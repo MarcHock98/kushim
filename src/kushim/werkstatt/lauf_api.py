@@ -8,10 +8,10 @@ Fehler (feste Codes): bad_request, bad_id, confirm_required.
 
 Liegt unter `werkstatt/` (geschützter Pfad): ein Werkstatt-Zweig kann das Abbrechen nicht verändern.
 
-Gestartet wird hier nichts. Der Start hängt an `werkstatt.decide annehmen` (api/werkstatt_api.py aus dem Paket
-„Entwicklungsauftrag“): dort nach dem Schreiben der Auftragsdatei und `store.accept(aid)`
+Gestartet wird hier nichts. Der Start hängt an `werkstatt.decide annehmen` (api/werkstatt_api.py): dort nach dem Schreiben
+der Auftragsdatei und `store.accept(aid)` läuft
     launch.starte_nach_annahme(root, aid, launch.angenommen_aus_store(store))
-aufrufen und das Ergebnis ({"gestartet": bool, "fehler": code}) mit zurückgeben.
+und das Ergebnis ({"gestartet": bool, "fehler": code}) geht als "start" mit in die Antwort.
 """
 from __future__ import annotations
 

@@ -83,8 +83,10 @@ class Bridge:
         self.imitations = 0                     # ersetzte Texte, die wie Systemansagen klangen (für Protokoll und Tests)
 
     def on_kill(self) -> None:
-        """Aktion des Notaus im Sprachprozess (KillSwitch): offene Vorschläge sofort verwerfen, nicht erst bei `werkstatt.get`."""
+        """Aktion des Notaus im Sprachprozess (KillSwitch): offene Vorschläge sofort verwerfen, nicht erst bei `werkstatt.get`;
+        angenommene, aber noch nicht gestartete Aufträge verfallen (kein Start nach dem Aufheben des Notaus)."""
         self.auftraege.clear_open()
+        self.auftraege.verfallen_lassen()
 
     def pending(self) -> list[Permission]:
         """Kopie der offenen Freigabe-Anfragen (thread-sicher)."""

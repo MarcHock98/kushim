@@ -247,7 +247,20 @@ def test_bridge_reports_open_proposals_to_the_channel_and_clears_them_on_kill(tm
     assert urls == ["http://127.0.0.1:5000/reply?wait=0", "http://127.0.0.1:5000/reply?wait=1&offen=2"]
     b.auftraege.accept("a1b2c3d4e5f6")
     killswitch.KillSwitch(tmp_path, [b.on_kill]).fire()                       # Kill-Weg des Sprachprozesses
-    assert b.auftraege.open_ids() == [] and b.auftraege.angenommen("a1b2c3d4e5f6") is not None
+    # Werkstatt-Verdrahtung (2026-11-25): angenommen, aber nicht gestartet, verfällt beim Notaus (vorher: blieb gültig)
+    assert b.auftraege.open_ids() == [] and b.auftraege.angenommen("a1b2c3d4e5f6") is None
+
+
+def test_bridge_kill_keeps_started_orders_and_expires_the_rest(tmp_path):
+    b = br.Bridge(tmp_path, request=lambda *a, **k: {"texts": []})
+    for aid in ("a1b2c3d4e5f6", "b1b2c3d4e5f6"):
+        b.auftraege.put({"id": aid, **OK})
+        b.auftraege.accept(aid)
+    assert b.auftraege.gestartet("a1b2c3d4e5f6") and not b.auftraege.gestartet("c1b2c3d4e5f6")
+    killswitch.KillSwitch(tmp_path, [b.on_kill]).fire()
+    assert b.auftraege.angenommen("a1b2c3d4e5f6") is not None                   # gestartet: der Wächter beendet das Fenster
+    assert b.auftraege.angenommen("b1b2c3d4e5f6") is None                       # nicht gestartet: verfallen
+    assert [x["id"] for x in b.auftraege.items()] == ["a1b2c3d4e5f6"]
 
 
 def test_talk_process_wires_the_bridge_into_the_kill_switch():

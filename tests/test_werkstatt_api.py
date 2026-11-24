@@ -54,7 +54,9 @@ def test_get_returns_the_exact_text_hash_and_status(tmp_path):
 def test_accept_writes_the_data_file_atomically_sets_status_and_audits_without_content(tmp_path):
     core, store, log = make(tmp_path)
     r = decide(core, store)
-    assert r == {"ok": True, "status": "angenommen", "id": AID}
+    # Werkstatt-Verdrahtung: dazu das Startergebnis (hier ohne Claude bzw. ohne Sperrregeln in tmp_path: nicht gestartet)
+    assert {k: v for k, v in r.items() if k != "start"} == {"ok": True, "status": "angenommen", "id": AID}
+    assert r["start"]["gestartet"] is False and r["start"]["fehler"] in ("claude_fehlt", "settings")
     path = tmp_path / "run" / "werkstatt" / AID / "auftrag.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     assert {k: data[k] for k in ("id", "titel", "ziel", "art", "abnahme")} == {"id": AID, **OK}
@@ -212,3 +214,113 @@ def test_no_process_is_started_and_only_the_fixed_file_is_written(tmp_path, monk
     assert files == [f"run/werkstatt/{AID}/auftrag.json"]
     src = open(wa.__file__, encoding="utf-8").read()
     assert "subprocess" not in src and "Popen" not in src and "os.system" not in src
+
+
+# --- Verdrahtung mit dem Werkstatt-Fenster (werkstatt/launch.py), 2026-11-25 ------------------------------------------------
+
+def make_mit_start(tmp_path, ergebnis=None, fehler=None):
+    """Wie make(), aber mit Ersatz-Starter: zeichnet die Aufrufe auf, startet nie etwas."""
+    store = a.AuftragStore()
+    store.put({"id": AID, **OK})
+    log, aufrufe = [], []
+    core = ApiCore(TOKEN)
+
+    def starte(root, aid, st):
+        aufrufe.append((root, aid, st))
+        if fehler is not None:
+            raise fehler
+        return {"gestartet": True} if ergebnis is None else ergebnis
+    angenommen = wa.register_werkstatt(core, store, tmp_path, audit=lambda e, d: log.append((e, d)), starte=starte)
+    return core, store, log, aufrufe, angenommen
+
+
+def test_accept_starts_the_window_once_and_returns_the_result(tmp_path):
+    core, store, log, aufrufe, _ = make_mit_start(tmp_path)
+    r = decide(core, store)
+    assert r == {"ok": True, "status": "angenommen", "id": AID, "start": {"gestartet": True}}
+    assert aufrufe == [(tmp_path, AID, store)]
+    assert (tmp_path / "run" / "werkstatt" / AID / "auftrag.json").exists()           # erst die Datei, dann der Start
+    assert log == [("werkstatt", f"ui angenommen {AID}")]
+    assert decide(core, store)["error"] == "already" and len(aufrufe) == 1             # kein zweiter Start
+
+
+def test_reject_starts_nothing(tmp_path):
+    core, store, _, aufrufe, _ = make_mit_start(tmp_path)
+    assert decide(core, store, "ablehnen") == {"ok": True, "status": "abgelehnt", "id": AID}
+    assert aufrufe == []
+
+
+@pytest.mark.parametrize("ergebnis, erwartet", [
+    ({"gestartet": False, "fehler": "worktree"}, {"gestartet": False, "fehler": "worktree"}),
+    ({"gestartet": False, "fehler": "Text <b> aus dem Auftrag"}, {"gestartet": False, "fehler": "intern"}),
+    ({"gestartet": False}, {"gestartet": False, "fehler": "intern"}),
+    ({"gestartet": "ja"}, {"gestartet": False, "fehler": "intern"}),
+    ("kaputt", {"gestartet": False, "fehler": "intern"}),
+    ({"gestartet": True, "fehler": "x", "extra": 1}, {"gestartet": True}),
+])
+def test_start_result_has_a_fixed_form(tmp_path, ergebnis, erwartet):
+    core, store, _, _, _ = make_mit_start(tmp_path, ergebnis=ergebnis)
+    r = decide(core, store)
+    assert r["status"] == "angenommen" and r["start"] == erwartet
+    assert store.get(AID)["status"] == "angenommen"                                    # die Annahme bleibt gültig
+
+
+def test_start_never_raises_and_the_acceptance_stays(tmp_path):
+    core, store, _, aufrufe, angenommen = make_mit_start(tmp_path, fehler=RuntimeError("geheim GEHEIMWORT"))
+    r = decide(core, store)
+    assert r == {"ok": True, "status": "angenommen", "id": AID, "start": {"gestartet": False, "fehler": "intern"}}
+    assert "GEHEIMWORT" not in json.dumps(r) and len(aufrufe) == 1
+    assert angenommen(AID) == store.angenommen(AID) is not None
+
+
+def test_no_start_when_the_kill_switch_fires_between_accept_and_start(tmp_path):
+    store = a.AuftragStore()
+    store.put({"id": AID, **OK})
+    aufrufe = []
+    core = ApiCore(TOKEN)
+    # Das Audit läuft nach dem Annehmen und vor dem Start: dort den Notaus auslösen.
+    angenommen = wa.register_werkstatt(core, store, tmp_path, audit=lambda e, d: killswitch.trigger(tmp_path),
+                                       starte=lambda *x: aufrufe.append(x) or {"gestartet": True})
+    r = decide(core, store)
+    assert r["status"] == "angenommen" and r["start"] == {"gestartet": False, "fehler": "notaus"}
+    assert aufrufe == []
+    assert angenommen(AID) is None and store.angenommen(AID) is None                   # verfallen
+    killswitch.clear(tmp_path)
+    assert angenommen(AID) is None and store.angenommen(AID) is None                   # bleibt verfallen
+    assert call(core, "werkstatt.get") == {"ok": True, "auftraege": []}
+
+
+def test_after_a_kill_accepted_but_not_started_orders_expire(tmp_path):
+    core, store, _, aufrufe, angenommen = make_mit_start(tmp_path, ergebnis={"gestartet": False, "fehler": "git_fehlt"})
+    decide(core, store)
+    assert angenommen(AID) is not None and store.angenommen(AID) is not None
+    killswitch.trigger(tmp_path)
+    assert call(core, "werkstatt.get") == {"ok": True, "auftraege": []}
+    killswitch.clear(tmp_path)
+    assert angenommen(AID) is None and store.angenommen(AID) is None                   # Starter fände keinen Hash mehr
+    assert call(core, "werkstatt.get") == {"ok": True, "auftraege": []}
+    assert store.put({"id": AID, **OK}) is False                                       # dieselbe id kommt nicht wieder
+
+
+def test_after_a_kill_started_orders_keep_their_hash(tmp_path):
+    core, store, _, _, angenommen = make_mit_start(tmp_path)
+    decide(core, store)
+    killswitch.trigger(tmp_path)
+    assert angenommen(AID) is None                                                     # bei aktivem Notaus nie ein Hash
+    killswitch.clear(tmp_path)
+    assert angenommen(AID) == a.digest({"id": AID, **OK})                              # gestartet: nicht verfallen
+    assert call(core, "werkstatt.get")["auftraege"][0]["status"] == "angenommen"
+
+
+def test_default_starter_uses_launch_with_the_store_lookup(tmp_path, monkeypatch):
+    from kushim.werkstatt import launch
+    gesehen = []
+
+    def fake(root, aid, lookup, **kw):
+        gesehen.append((root, aid, lookup(aid), lookup("ffffffffffff"), kw))
+        return {"gestartet": False, "fehler": "test"}
+    monkeypatch.setattr(launch, "starte_nach_annahme", fake)
+    core, store, _ = make(tmp_path)
+    r = decide(core, store)
+    assert r["start"] == {"gestartet": False, "fehler": "test"}
+    assert gesehen == [(tmp_path, AID, a.digest({"id": AID, **OK}), None, {})]

@@ -5,16 +5,21 @@ Vorschläge (`Bridge.auftraege`, geprüft in stage/auftrag.py) liegen. Die Oberf
 
 - `werkstatt.get` -> {"auftraege": [{id, titel, ziel, art, abnahme: [str], hash, status: offen|angenommen}]} (älteste zuerst).
   Bei aktivem Notaus werden alle offenen verworfen, die Liste ist leer.
-- `werkstatt.decide` {id, hash, entscheidung: "annehmen"|"ablehnen", confirm: true} -> {"status": "angenommen"|"abgelehnt", "id"}.
+- `werkstatt.decide` {id, hash, entscheidung: "annehmen"|"ablehnen", confirm: true} -> {"status": "angenommen"|"abgelehnt", "id"},
+  beim Annehmen zusätzlich "start": {"gestartet": true} oder {"gestartet": false, "fehler": <fester Code>}.
   Fehler (feste Codes): bad_request, bad_id, confirm_required, kill, none (unbekannt), already (schon entschieden), stale (Hash
   passt nicht zum exakten Text), not_saved (Datei nicht geschrieben, der Vorschlag bleibt offen).
-  - Annehmen schreibt `run/werkstatt/<id>/auftrag.json` (fester Pfad, id nur [a-z0-9]{8,16}, atomar über eine neue Temp-Datei)
-    und setzt den Status auf `angenommen`. Das ist nur die Datendatei für das spätere Werkstatt-Fenster: Hier startet NICHTS.
+  - Annehmen schreibt `run/werkstatt/<id>/auftrag.json` (fester Pfad, id nur [a-z0-9]{8,16}, atomar über eine neue Temp-Datei),
+    setzt den Status auf `angenommen` und startet danach (außerhalb der Entscheidungs-Sperre) das Werkstatt-Fenster über
+    `werkstatt.launch.starte_nach_annahme(root, id, launch.angenommen_aus_store(store))`. Der Start wirft nie; schlägt er fehl,
+    bleibt die Annahme gültig, es läuft nur nichts. Bei Notaus startet nichts ("fehler": "notaus").
   - Ablehnen verwirft den Vorschlag.
+  - Notaus (bei jedem Aufruf geprüft, dazu `Bridge.on_kill`): offene Vorschläge werden verworfen, angenommene, aber noch nicht
+    gestartete Aufträge verfallen (`AuftragStore.verfallen_lassen`): danach liefert `angenommen(id)` für sie None.
   - Audit: Ereignis "werkstatt", Detail nur Ergebnis und id (nie Titel, Ziel oder Abnahme). Abgewiesene Versuche ebenfalls:
     "ui abgewiesen <code> id:<gueltig|ungueltig|fehlt>" (nur Code und Form der id, nie die Eingabe).
-- `register_werkstatt` gibt `angenommen(id) -> hash | None` zurück (dasselbe wie `AuftragStore.angenommen`): Der Starter des
-  Werkstatt-Fensters gleicht damit die Datendatei mit dem ab, was der Nutzer in diesem Prozess angenommen hat.
+- `register_werkstatt` gibt `angenommen(id) -> hash | None` zurück (wie `AuftragStore.angenommen`, bei Notaus None): Der Starter
+  des Werkstatt-Fensters gleicht damit die Datendatei mit dem ab, was der Nutzer in diesem Prozess angenommen hat.
 Entschieden wird nur per Klick in der Oberfläche; einen Weg über die Stimme gibt es nicht.
 """
 from __future__ import annotations
@@ -22,6 +27,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -36,6 +42,23 @@ DIR = Path("run") / "werkstatt"
 FILE = "auftrag.json"
 ENTSCHEIDUNGEN = ("annehmen", "ablehnen")
 VERSION = 1
+_FEHLER_CODE = re.compile(r"[a-z_]{1,32}")
+
+
+def starte_werkstatt(root: Path, aid: str, store: AuftragStore) -> dict[str, Any]:
+    """Startet das Werkstatt-Fenster für den eben angenommenen Auftrag (Modul `werkstatt.launch`, erst hier geladen)."""
+    from ..werkstatt import launch
+    return launch.starte_nach_annahme(root, aid, launch.angenommen_aus_store(store))
+
+
+def _start_ergebnis(r: object) -> dict[str, Any]:
+    """Nur die feste Form {"gestartet": true} oder {"gestartet": false, "fehler": <Code aus a-z und _>} geht in die Antwort."""
+    if isinstance(r, dict) and r.get("gestartet") is True:
+        return {"gestartet": True}
+    fehler = r.get("fehler") if isinstance(r, dict) else None
+    if not isinstance(fehler, str) or not _FEHLER_CODE.fullmatch(fehler):
+        fehler = "intern"
+    return {"gestartet": False, "fehler": fehler}
 
 
 def auftrag_path(root: Path, aid: str) -> Path:
@@ -74,13 +97,39 @@ def write_auftrag(root: Path, entry: dict[str, Any]) -> Path:
 
 
 def register_werkstatt(core: ApiCore, store: AuftragStore, root: Path,
-                       audit: Callable[[str, str], None] | None = None) -> Callable[[str], str | None]:
+                       audit: Callable[[str, str], None] | None = None,
+                       starte: Callable[[Path, str, AuftragStore], dict[str, Any]] | None = None) -> Callable[[str], str | None]:
     """`store`: die Vorschläge der Brücke (`Bridge.auftraege`). `audit(event, detail)`: Audit-Eintrag ohne Inhalt.
-    Gibt `angenommen(id) -> hash | None` zurück (für den Starter des Werkstatt-Fensters)."""
+    `starte(root, id, store)`: Start des Werkstatt-Fensters nach dem Annehmen (Standard `starte_werkstatt`; Tests setzen
+    einen Ersatz). Gibt `angenommen(id) -> hash | None` zurück (für den Starter des Werkstatt-Fensters)."""
     lock = threading.Lock()                        # zwei Klicks gleichzeitig: nur einer entscheidet
+    starter = starte or starte_werkstatt
 
     def killed() -> bool:
         return killswitch.is_triggered(root)
+
+    def notaus() -> bool:
+        """Notaus aktiv: offene verwerfen, angenommene ohne Start verfallen lassen (fail-closed)."""
+        if not killed():
+            return False
+        store.clear_open()
+        store.verfallen_lassen()
+        return True
+
+    def angenommen(aid: str) -> str | None:
+        return None if notaus() else store.angenommen(aid)
+
+    def start(aid: str) -> dict[str, Any]:
+        """Wirft nie. Kein Start bei Notaus; nach einem erfolgreichen Start verfällt der Auftrag bei Notaus nicht mehr."""
+        if notaus():
+            return {"gestartet": False, "fehler": "notaus"}
+        try:
+            ergebnis = _start_ergebnis(starter(root, aid, store))
+        except Exception:                          # noqa: BLE001 (die Annahme bleibt gültig; nur nichts gestartet)
+            ergebnis = {"gestartet": False, "fehler": "intern"}
+        if ergebnis["gestartet"]:
+            store.gestartet(aid)
+        return ergebnis
 
     def write_audit(detail: str) -> None:
         if audit is not None:
@@ -90,8 +139,7 @@ def register_werkstatt(core: ApiCore, store: AuftragStore, root: Path,
                 pass
 
     def get(_: dict[str, Any]) -> dict[str, Any]:
-        if killed():
-            store.clear_open()                     # Notaus: offene Vorschläge verwerfen (fail-closed)
+        if notaus():                               # Notaus: offene verwerfen, angenommene ohne Start verfallen (fail-closed)
             return {"auftraege": []}
         return {"auftraege": [{k: v[k] for k in ("id", "titel", "ziel", "art", "abnahme", "hash", "status")}
                               for v in store.items()]}
@@ -138,8 +186,10 @@ def register_werkstatt(core: ApiCore, store: AuftragStore, root: Path,
                 store.accept(aid)
                 result = "angenommen"
         write_audit(f"ui {result} {aid}")
-        return {"status": result, "id": aid}
+        if result == "abgelehnt":
+            return {"status": result, "id": aid}
+        return {"status": result, "id": aid, "start": start(aid)}   # außerhalb der Sperre: der Start dauert (git worktree)
 
     core.register("werkstatt.get", get)
     core.register("werkstatt.decide", decide)
-    return store.angenommen
+    return angenommen
