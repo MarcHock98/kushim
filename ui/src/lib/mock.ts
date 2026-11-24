@@ -69,6 +69,10 @@ export class MockSocket implements Socket {
   rated = new Set<number>();
   ratings: { entry: number; rating: number }[] = [];
   sent: unknown[] = [];
+  /** P7 Stufe 2: Vorschläge wie `werkstatt.get` (src/kushim/api/werkstatt_api.py). `?mock&auftrag` zeigt das Beispiel. */
+  auftraege: MockAuftrag[] = [];
+  /** Wie die Datendatei `run/werkstatt/<id>/auftrag.json`: was angenommen wurde (nur im Mock, nichts startet). */
+  accepted: MockAuftrag[] = [];
 
   /** E2b: Verbrauch wie `usage.get` (alle Felder, wie das Backend sie liefert); null = Dienst kennt usage.get nicht.
    *  Im Browser wählt `?mock&usage=alt` den veralteten Stand und `?mock&usage=keine` „nicht verfügbar“. */
@@ -80,7 +84,8 @@ export class MockSocket implements Socket {
     if (pick === "alt" || pick === "keine") this.usage = usageDemo(pick);
     if (query.has("freigabe")) this.pending = [{ request_id: "demo1", tool_name: "Bash", description: "Tests ausführen (Beispiel)",
       input_preview: "cd ui && npx vitest run", digest: "d".repeat(64), summary: "Claude möchte die Tests ausführen.", truncated: false }];
-    this.setupFromUrl();                                // E3: ?mock&setup (Erststart), ?mock&setup&novoice (ohne Sprachdienst)
+    if (query.has("auftrag")) this.auftraege = [auftragDemo()];       // P7 Stufe 2: Karte „Entwicklungsauftrag“
+    this.setupFromUrl();                               // E3: ?mock&setup (Erststart), ?mock&setup&novoice (ohne Sprachdienst)
     this.tuningFromUrl();                               // Mikrofon: ?mock&mic=aus (Sprachdienst aus), ?mock&mic=stimme (per Stimme verstellt)
     this.ttsFromUrl();                                  // Stimm-Chip: ?mock&tts=loading|cpu|failed (mit Beispiel „nicht gesprochen“)
     queueMicrotask(() => (this.fail ? this.onerror?.() : this.onopen?.()));
@@ -479,6 +484,23 @@ export class MockSocket implements Socket {
       else if (m.approve && m.confirm !== true) reply = { ok: false, error: "confirm_required" };
       else { this.pending = this.pending.filter((x) => x !== p); reply = { ok: true, result: m.approve ? "allow" : "deny" }; }
     }
+    else if (msg.type === "werkstatt.get") {
+      if (this.kill) this.auftraege = this.auftraege.filter((x) => x.status !== "offen");    // wie das Backend: Notaus verwirft offene
+      reply = { ok: true, auftraege: this.kill ? [] : this.auftraege.map((x) => ({ ...x, abnahme: [...x.abnahme] })) };
+    }
+    else if (msg.type === "werkstatt.decide") {
+      const m = msg as { id?: unknown; hash?: unknown; entscheidung?: unknown; confirm?: unknown };
+      const x = this.auftraege.find((o) => o.id === m.id);
+      if (typeof m.id !== "string" || typeof m.hash !== "string" || (m.entscheidung !== "annehmen" && m.entscheidung !== "ablehnen")) reply = { ok: false, error: "bad_request" };
+      else if (!/^[a-z0-9]{8,16}$/.test(m.id)) reply = { ok: false, error: "bad_id" };
+      else if (m.confirm !== true) reply = { ok: false, error: "confirm_required" };
+      else if (this.kill) reply = { ok: false, error: "kill" };
+      else if (!x) reply = { ok: false, error: "none" };
+      else if (x.status !== "offen") reply = { ok: false, error: "already" };
+      else if (m.hash !== x.hash) reply = { ok: false, error: "stale" };
+      else if (m.entscheidung === "ablehnen") { this.auftraege = this.auftraege.filter((o) => o !== x); reply = { ok: true, status: "abgelehnt", id: x.id }; }
+      else { x.status = "angenommen"; this.accepted.push({ ...x }); reply = { ok: true, status: "angenommen", id: x.id }; }
+    }
     else if (msg.type === "safety.kill") { this.kill = true; reply = { ok: true, kill: true }; }
     else if (msg.type === "safety.resume") reply = { ok: true, kill: (this.kill = false) };
     else reply = { ok: false, error: "unknown_type" };
@@ -486,6 +508,26 @@ export class MockSocket implements Socket {
   }
 
   close(): void { this.stopSetupDemo(); queueMicrotask(() => this.onclose?.()); }   // E3: Vorführungs-Intervalle aufräumen
+}
+
+/** P7 Stufe 2: ein Vorschlag wie `werkstatt.get` ihn liefert (alle Felder). */
+export interface MockAuftrag {
+  id: string; titel: string; ziel: string; art: "rezept" | "simulation" | "baustein" | "ansicht" | "sonstiges";
+  abnahme: string[]; hash: string; status: "offen" | "angenommen";
+}
+
+/** Beispiel-Vorschlag (erfundener Text, nur im Mock; der Hash ist ein fester Platzhalter, im Backend ist es SHA-256 des Textes). */
+export function auftragDemo(p: Partial<MockAuftrag> = {}): MockAuftrag {
+  return {
+    id: "a1b2c3d4e5f6", titel: "Simulation: Doppelstern mit Massenübertrag", art: "simulation",
+    ziel: "kushim soll zwei Sterne zeigen, die einander umkreisen, während Masse vom größeren auf den kleineren Stern fließt. "
+      + "Weder ein eingebautes Modell noch sim_eigen deckt den Massenübertrag ab. Neues Rezept unter src/kushim/stage/rezepte/ "
+      + "und eine passende Darstellung in ui/src/components/stage/.",
+    abnahme: ["Die Simulation startet im Fenster und läuft 30 s ohne Abbruch",
+      "Die Gesamtmasse bleibt auf 1 % genau erhalten (Anzeige als Kennwert)",
+      "Neue Tests in tests/test_rezept_doppelstern.py sind grün, alle bestehenden Tests bleiben grün"],
+    hash: "e".repeat(64), status: "offen", ...p,
+  };
 }
 
 /** Beispiel für den Vermerk „nicht gesprochen“ (vollständig wie transcript.get): eine Antwort mit Stimme, dann eine, deren zwei

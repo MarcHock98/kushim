@@ -36,8 +36,9 @@ RESTARTED_ENV = "KUSHIM_NACH_NEUSTART"          # gesetzt nur im durch Neustart 
 USAGE_FILE = Path("run") / "usage.json"      # schreibt scripts/statusline.py nur für diese Sitzung (session_id = SESSION_FILE)
 CREATE_NEW_CONSOLE = 0x00000010               # Windows: Claude bekommt ein eigenes, sichtbares Terminalfenster
 # Vorab erlaubt (Claude Code 2.1.329: `--allowedTools`, Namen `mcp__<server>__<werkzeug>`): nur Vorlesen und Anzeigen über
-# kushim. Kein Platzhalter, kein Bash, kein Schreiben; jedes andere Werkzeug fragt wie gewohnt im Terminal nach.
-ALLOWED_TOOLS = (f"mcp__{SERVER_NAME}__sprich", f"mcp__{SERVER_NAME}__zeige")
+# kushim, dazu `entwickle` (legt nur einen Vorschlag ab; angenommen wird per Klick im Fenster, Freigabe des Nutzers P7 Stufe 2,
+# 2026-11-24). Kein Platzhalter, kein Bash, kein Schreiben; jedes andere Werkzeug fragt wie gewohnt im Terminal nach.
+ALLOWED_TOOLS = (f"mcp__{SERVER_NAME}__sprich", f"mcp__{SERVER_NAME}__zeige", f"mcp__{SERVER_NAME}__entwickle")
 # `--model` (Aliasse laut 2.1.329: fable, opus, sonnet; haiku im eingebauten Katalog) und `--effort` (low ... max).
 # Fester Satz, damit aus config.toml nie ein beliebiges Argument in die Befehlszeile gelangt.
 MODELS = ("sonnet", "opus", "haiku", "fable")
@@ -87,7 +88,7 @@ def check_options(model: str, effort: str) -> tuple[str, str]:
 
 
 def claude_argv(exe: Path, config: Path, session_id: str, model: str = "", effort: str = "") -> list[str]:
-    """`--allowedTools` gibt genau die beiden kushim-Werkzeuge frei (Stimme und Anzeige, ohne andere Wirkung). Ohne diese
+    """`--allowedTools` gibt genau die drei kushim-Werkzeuge frei (Stimme, Anzeige und Vorschlag, ohne andere Wirkung). Ohne diese
     Freigabe wartet jedes `sprich` auf eine Rückfrage im Claude-Fenster, und der Nutzer hört nichts. Alles andere fragt weiter.
     `model`/`effort` (geprüft, leer = Standard) wählen Modell und Aufwand der kushim-Sitzung."""
     model, effort = check_options(model, effort)

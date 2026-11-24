@@ -657,6 +657,9 @@ def _main(argv: list[str] | None = None) -> int:
                                                   whisper_device=plan.whisper_device,
                                                   whisper_index=plan.whisper_index)
             tts = getattr(pipeline, "tts", None)
+            _werk_bridge = getattr(getattr(pipeline, "chat", None), "bridge", None)
+            if _werk_bridge is not None and hasattr(_werk_bridge, "on_kill") and isinstance(getattr(kill, "actions", None), list):
+                kill.actions.append(_werk_bridge.on_kill)       # Notaus: offene Entwicklungsaufträge sofort verwerfen (N4)
             pipeline.handle = talklog.timed(pipeline.handle, metrics=lambda: pipeline.metrics)   # Ergebnis, Dauer, Kennzahlen
             raw_ack = ack
 
@@ -747,6 +750,8 @@ def _main(argv: list[str] | None = None) -> int:
                         register_approvals(core, bridge, root, on_decision=_approval_log(cfg))
                         from .api.stage_api import register_stage       # Ansichten von Claude (zeige) für die Bühne
                         register_stage(core, bridge.stage, root)
+                        from .api.werkstatt_api import register_werkstatt    # Vorschläge von Claude (entwickle): nur per Klick annehmen
+                        register_werkstatt(core, bridge.auftraege, root, audit=store.audit if store else None)
                 api = _api_start(cfg, root, extra, level_test=level_test, tuning=tuning)
             loop = TalkLoop(mic, pipeline, kill, wake=wake, ack=ack,
                             flush=mic.flush, new_collector=lambda: utter(wait_ms),

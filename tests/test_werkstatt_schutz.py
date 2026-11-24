@@ -355,3 +355,41 @@ def test_integration_git_aufrufe_verstecken_das_fenster(repo, monkeypatch):
     assert gesehen and all(os.path.isabs(p) and s is False and t == schutz.GIT_TIMEOUT_S for p, s, _, t in gesehen)
     if os.name == "nt":
         assert all(f == 0x08000000 for _, _, f, _ in gesehen)
+
+
+# --- Annahme der Aufträge, Freigabe-Leiste und Signalton sind geschützt (Safety-Audit Werkstatt M3, 2026-11-24) -----------
+
+ANNAHME = [
+    "src/kushim/api/werkstatt_api.py", "src/kushim/api/approvals_api.py", "src/kushim/api/approvals_neu.py",
+    "src/kushim/stage/auftrag.py", "src/kushim/voice/earcon.py", "ui/src/components/AuftragCard.tsx",
+    "ui/src/components/PermissionBar.tsx", "ui/src/components/ApprovalBar.tsx", "tests/test_auftrag.py", "tests/test_entwickle.py",
+    "tests/test_werkstatt_api.py", "tests/test_werkstatt_schutz.py",
+]
+
+
+@pytest.mark.parametrize("status", ["A", "M", "D"])
+@pytest.mark.parametrize("pfad", ANNAHME)
+def test_annahme_freigabe_und_signalton_sind_gesperrt(status, pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"{status}\t{pfad}")
+    assert ("GESCHUETZT", pfad.upper()) in _codes(f"{status}\t{pfad.upper()}")
+
+
+def test_umbenennen_der_annahme_ist_gesperrt():
+    assert ("GESCHUETZT", "src/kushim/stage/auftrag.py") in _codes("R100\tsrc/kushim/stage/auftrag.py\tsrc/kushim/stage/alt.py")
+    assert ("GESCHUETZT", "ui/src/components/AuftragCard.tsx") in _codes(
+        "R090\tui/src/components/frei.tsx\tui/src/components/AuftragCard.tsx")
+
+
+@pytest.mark.parametrize("pfad", ["src/kushim/api/stage_api.py", "src/kushim/stage/auftrag_neu.py", "src/kushim/voice/earcon_neu.py",
+                                  "ui/src/components/AuftragCardNeu.tsx", "tests/test_auftrag_neu.py", "src/kushim/api/approval.py"])
+def test_nachbarn_der_annahme_bleiben_frei(pfad):
+    assert ("GESCHUETZT", pfad) not in _codes(f"A\t{pfad}")
+
+
+def test_auftragspruefung_lehnt_dieselben_dateien_ab():
+    from kushim.stage import auftrag
+    ok = {"titel": "t", "ziel": "z", "art": "sonstiges", "abnahme": ["a"]}
+    for pfad in ANNAHME:
+        with pytest.raises(auftrag.AuftragError) as e:
+            auftrag.validate({**ok, "ziel": f"Bitte {pfad} anpassen"})
+        assert e.value.text == "bad_ziel:geschuetzt", pfad

@@ -124,7 +124,7 @@ def test_zeige_tool_is_listed_validates_and_queues():
     c = ch.Channel(out, log=lambda s: None)
     c.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tools = {t["name"]: t for t in json.loads(out.getvalue().splitlines()[-1])["result"]["tools"]}
-    assert set(tools) == {"sprich", "zeige"} and "systemzustand" in tools["zeige"]["description"]
+    assert set(tools) == {"sprich", "zeige", "entwickle"} and "systemzustand" in tools["zeige"]["description"]
     assert "zeige" in ch.INSTRUCTIONS
     r = call(c, out, {"id": "BAD"})
     assert r["isError"] is True and "bad_id" in r["content"][0]["text"] and c.take_views() == []

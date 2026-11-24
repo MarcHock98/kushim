@@ -26,18 +26,18 @@ def test_mcp_config_names_only_the_kushim_channel_server(tmp_path):
 def test_argv_loads_only_the_kushim_server_as_development_channel():
     argv = launch.claude_argv(EXE, Path("C:/k/run/kushim-mcp.json"), "sid")
     assert argv == [str(EXE), "--session-id", "sid", "--name", "kushim", "--strict-mcp-config", "--mcp-config",
-                    str(Path("C:/k/run/kushim-mcp.json")), "--allowedTools", "mcp__kushim__sprich,mcp__kushim__zeige",
+                    str(Path("C:/k/run/kushim-mcp.json")), "--allowedTools", "mcp__kushim__sprich,mcp__kushim__zeige,mcp__kushim__entwickle",
                     "--dangerously-load-development-channels", "server:kushim"]
     assert not any("skip-permissions" in a or "bypass" in a.lower() for a in argv)
 
 
-def test_argv_pre_allows_exactly_the_two_kushim_tools_and_nothing_broader():
+def test_argv_pre_allows_exactly_the_three_kushim_tools_and_nothing_broader():
     argv = launch.claude_argv(EXE, Path("C:/k/run/kushim-mcp.json"), "sid")
     flags = [a for a in argv if a.lower().replace("-", "").startswith(("allowedtools", "allowtools", "tools", "permission"))
              or "dangerously-skip" in a or a.startswith("--allow")]
     assert flags == ["--allowedTools"]                                         # genau eine Freigabe-Angabe, kein Modus
     allowed = argv[argv.index("--allowedTools") + 1].split(",")
-    assert allowed == ["mcp__kushim__sprich", "mcp__kushim__zeige"]
+    assert allowed == ["mcp__kushim__sprich", "mcp__kushim__zeige", "mcp__kushim__entwickle"]
     assert not any(ch in a for a in allowed for ch in "*?() ")                  # kein Platzhalter, kein Muster, kein Leerzeichen
     lowered = " ".join(argv).lower()
     assert not any(t in lowered for t in ("bash", "powershell", "write", "edit", "webfetch", "mcp__kushim__*"))
@@ -55,7 +55,7 @@ def test_model_and_effort_go_into_argv_only_from_the_fixed_set():
     argv = launch.claude_argv(EXE, Path("C:/k/run/kushim-mcp.json"), "sid", model="sonnet", effort="high")
     assert argv[argv.index("--model") + 1] == "sonnet" and argv[argv.index("--effort") + 1] == "high"
     assert argv.count("--model") == 1 and argv.count("--effort") == 1
-    assert argv[argv.index("--allowedTools") + 1] == "mcp__kushim__sprich,mcp__kushim__zeige"   # bleibt genau die zwei
+    assert argv[argv.index("--allowedTools") + 1] == "mcp__kushim__sprich,mcp__kushim__zeige,mcp__kushim__entwickle"   # bleibt genau die drei
     assert argv[-2:] == ["--dangerously-load-development-channels", "server:kushim"]
     assert "--model" not in launch.claude_argv(EXE, Path("c.json"), "sid", model="", effort="")  # leer = Standard von Claude Code
     only_effort = launch.claude_argv(EXE, Path("c.json"), "sid", model="", effort="max")

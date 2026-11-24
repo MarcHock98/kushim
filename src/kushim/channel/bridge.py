@@ -15,9 +15,10 @@ from typing import Any, Callable
 
 from ..net import loopback
 from ..safety import imitation
+from ..stage import auftrag as stage_auftrag
 from ..stage import schema as stage_schema
 from ..stage.store import ViewStore
-from .server import MAX_PERMS, MAX_QUEUE, MAX_SPOKEN, MAX_VIEWS, MAX_WAIT, clean_text
+from .server import MAX_AUFTRAEGE, MAX_PERMS, MAX_QUEUE, MAX_SPOKEN, MAX_VIEWS, MAX_WAIT, clean_text
 
 INFO = Path("run") / "channel.json"
 MAX_INFO_BYTES = 4096
@@ -77,8 +78,13 @@ class Bridge:
         self.permissions: deque[Permission] = deque(maxlen=MAX_PERMS)    # abgeholte, noch nicht beantwortete Freigabe-Anfragen
         self._perm_lock = threading.Lock()      # Sprach-Thread hängt an, API-Threads lesen und entfernen
         self.stage = ViewStore()                # Ansichten von Claude (zeige) für die Oberfläche (stage.get)
+        self.auftraege = stage_auftrag.AuftragStore()   # Vorschläge von Claude (entwickle) für die Oberfläche (werkstatt.get)
         self.last_final = True                  # war beim letzten Abholen ein Ergebnis dabei (sonst nur ein Zwischenstand)?
         self.imitations = 0                     # ersetzte Texte, die wie Systemansagen klangen (für Protokoll und Tests)
+
+    def on_kill(self) -> None:
+        """Aktion des Notaus im Sprachprozess (KillSwitch): offene Vorschläge sofort verwerfen, nicht erst bei `werkstatt.get`."""
+        self.auftraege.clear_open()
 
     def pending(self) -> list[Permission]:
         """Kopie der offenen Freigabe-Anfragen (thread-sicher)."""
@@ -125,8 +131,10 @@ class Bridge:
     def fetch(self, wait: float = 0.0) -> tuple[str, list[str]]:
         """(Status, Texte). Wartet bis `wait` Sekunden auf eine Antwort (höchstens MAX_WAIT)."""
         wait = max(0.0, min(float(wait), MAX_WAIT))
+        offen = len(self.auftraege.open_ids())          # der Channel lehnt neue Vorschläge ab, wenn schon MAX_AUFTRAEGE offen sind
+        query = f"wait={wait:g}" + (f"&offen={min(offen, MAX_AUFTRAEGE)}" if offen else "")
         try:
-            data = self._call("GET", f"/reply?wait={wait:g}", timeout=wait + 5.0)
+            data = self._call("GET", f"/reply?{query}", timeout=wait + 5.0)
         except (OSError, ValueError) as e:
             return self._status(e), []
         texts = data.get("texts") if isinstance(data, dict) else None
@@ -144,7 +152,13 @@ class Bridge:
                 self.stage.put(stage_schema.validate(v))     # zweite Prüfung: der Channel ist Eingabe von außen
             except stage_schema.ViewError:
                 continue
-        clean = [clean_text(t)[:MAX_SPOKEN] for t in texts[:MAX_QUEUE] if isinstance(t, str)]
+        auftraege = data.get("auftraege", [])
+        for a in auftraege[:MAX_AUFTRAEGE] if isinstance(auftraege, list) else []:
+            try:
+                self.auftraege.put(stage_auftrag.check_stored(a))    # zweite Prüfung: genau dieselben Texte, sonst verworfen
+            except stage_auftrag.AuftragError:
+                continue
+        clean =[clean_text(t)[:MAX_SPOKEN] for t in texts[:MAX_QUEUE] if isinstance(t, str)]
         final = data.get("final")
         self.last_final = final is not False      # ältere Channel ohne das Feld: alles gilt als Ergebnis
         guarded = []

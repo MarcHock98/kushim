@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ApiClient, ApiReply } from "../lib/api";
 import { STATE_VIEW, type AvatarState } from "../lib/avatarState";
 import { windowCommand } from "../lib/windowCmd";
+import { AuftragCard, type Auftrag } from "./AuftragCard";
 import { Core3D } from "./Core3D";
 import { HaltedBanner, KillButton } from "./KillButton";
 import { PermissionBar, type PermissionRequest } from "./PermissionBar";
@@ -130,20 +131,28 @@ interface Props {
   usage: Usage | null;
   view: { id: string; titel: string } | null;             // gerade gezeigte Ansicht von Claude
   toast: string;
+  // P7 Stufe 2: offener Entwicklungsauftrag (nur wenn keine Freigabe offen ist); dieselbe Karte wie im großen Fenster
+  auftrag?: Auftrag | null;
+  auftragKey?: string;
+  auftragMore?: number;
+  onAuftrag?: (auftrag: Auftrag, accept: boolean) => void;
   tts?: TtsState | null;                                   // Zustand der Sprachausgabe (nur bei laufendem Sprachdienst), sonst kein Chip
 }
 
 export function CompactBar(p: Props) {
   const stateView = STATE_VIEW[p.state];
   const asking = p.request !== null;
-  const requestKey = p.request ? `${p.request.request_id}\n${p.request.digest}` : null;
+  const werk = !asking && p.auftrag != null && p.auftrag.status === "offen" && p.onAuftrag !== undefined;
+  const growing = asking || werk;                         // Freigabe oder Entwicklungsauftrag: das Fenster wächst
+  const requestKey = p.request ? `${p.request.request_id}\n${p.request.digest}`
+    : werk && p.auftrag ? `auftrag\n${p.auftrag.id}\n${p.auftrag.hash}` : null;
 
   useEffect(() => {                                       // Freigabe offen: wachsen, danach zurück auf klein (Fokus bleibt, wo er ist)
-    if (!asking) return;
+    if (!growing) return;
     void windowCommand("grow_for_approval", { on: true });
     return () => { void windowCommand("grow_for_approval", { on: false }); };
-  }, [asking]);
-  useEffect(() => {                                       // je neuer Anfrage einmal die Taskleiste blinken lassen
+  }, [growing]);
+  useEffect(() => {                                       // je neuer Anfrage (oder neuem Vorschlag) einmal die Taskleiste blinken lassen
     if (requestKey) void windowCommand("attention");
   }, [requestKey]);
 
@@ -161,9 +170,9 @@ export function CompactBar(p: Props) {
   const youTitle = heard && p.last ? `Erkannt ${clockText(p.last.ts)}, ${word}` : you;
 
   return (
-    <section className="compact" aria-label="Kleines Fenster" data-state={p.state} data-mode={asking ? "freigabe" : "klein"}>
+    <section className="compact" aria-label="Kleines Fenster" data-state={p.state} data-mode={growing ? "freigabe" : "klein"}>
       <div className="compact-core">
-        {!asking && <Core3D state={p.state} size={COMPACT_CORE} level={p.level} />}
+        {!growing && <Core3D state={p.state} size={COMPACT_CORE} level={p.level} />}
         <p className="compact-word" aria-live={stateView.live}>{stateView.label}</p>
         {p.tts && <VoiceChip tts={p.tts} compact />}
       </div>
@@ -177,12 +186,18 @@ export function CompactBar(p: Props) {
           {reply && <p className={p.last?.outcome === "rejected_speaker" ? "compact-reply alarm" : "compact-reply"} title={replyFull}>kushim: {reply}</p>}
           {p.connected && !p.voiceActive && <p className="compact-muted">Kein Sprachdienst</p>}
           {freshView && <p className="compact-note" title={freshView.titel}>Neue Ansicht von Claude: {freshView.titel}. Zum Ansehen „Groß“.</p>}
+          {werk && <p className="compact-note">Neuer Entwicklungsauftrag. Bitte ansehen und per Klick entscheiden.</p>}
         </>}
         <p className="compact-toast" role="status" aria-live="polite">{p.toast}</p>
       </div>
       {p.request && (
         <div className="compact-approval">
           <PermissionBar request={p.request} more={p.more} onDecide={p.onDecide} />
+        </div>
+      )}
+      {werk && p.auftrag && p.onAuftrag && (
+        <div className="compact-approval">
+          <AuftragCard key={p.auftragKey} auftrag={p.auftrag} more={Math.max(0, p.auftragMore ?? 0)} onDecide={p.onAuftrag} />
         </div>
       )}
       <div className="compact-foot">

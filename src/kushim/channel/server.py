@@ -4,7 +4,9 @@ Claude Code startet diesen Prozess selbst (`claude --dangerously-load-developmen
 Fähigkeit `claude/channel` an und schiebt Text, den kushim per `POST /message` schickt, als `notifications/claude/channel`
 in die laufende Sitzung. Antworten für die Stimme gibt Claude über das Werkzeug `sprich`; kushim holt sie per
 `GET /reply?wait=…` ab (kushim bleibt reiner Client, kein zweiter Port). Ansichten für das Fenster gibt Claude über das
-Werkzeug `zeige` (geprüft in stage/schema.py); sie kommen im selben Abruf als `views` mit. Format laut der in Claude Code 2.1.310 eingebauten Vorlage (ohne das npm-SDK: MCP über stdio ist
+Werkzeug `zeige` (geprüft in stage/schema.py); sie kommen im selben Abruf als `views` mit. Vorschläge für Entwicklungsaufträge
+gibt Claude über `entwickle` (geprüft in stage/auftrag.py, nur ein Vorschlag, angenommen wird per Klick im Fenster); sie kommen
+als `auftraege` mit. Format laut der in Claude Code 2.1.310 eingebauten Vorlage (ohne das npm-SDK: MCP über stdio ist
 zeilenweises JSON-RPC, die Standardbibliothek reicht).
 
 Sicherheit:
@@ -31,6 +33,7 @@ from typing import Any, Callable, TextIO
 from urllib.parse import parse_qs, urlsplit
 
 from ..safety import imitation, killswitch
+from ..stage import auftrag as stage_auftrag
 from ..stage import schema as stage_schema
 from ..stage import rezepte
 from ..safety import procs
@@ -106,9 +109,18 @@ INSTRUCTIONS = (
     "korrigiere sie nach dem Fehlercode höchstens zweimal, ohne darüber zu sprechen; klappt es dann nicht, sag es kurz. Für Moleküle, Atome und Orbitale zeige einen Baustein `teilchen` (art teilchen, form "
     "molekuel, atom oder orbital) nur mit Elementsymbolen, Lagen in Ångström, Indizes und Zahlen. "
     "Beim Atom sag dazu, dass das Schalenmodell vereinfacht und nicht maßstabsgetreu ist. Bei Wasserstoff zeige zuerst das "
-    "Orbital (die Wahrscheinlichkeitswolke, das realistischere Bild) und, falls nützlich, danach das Schalenmodell."
+    "Orbital (die Wahrscheinlichkeitswolke, das realistischere Bild) und, falls nützlich, danach das Schalenmodell. "
+    "Das Werkzeug `entwickle` legt nur einen Vorschlag für einen Entwicklungsauftrag ab (eine Funktion, die kushim noch nicht "
+    "kann, z. B. eine Simulation, die weder ein eingebautes Modell noch ein Rezept noch `sim_eigen` abdeckt). Benutze es nur auf "
+    "ausdrücklichen Wunsch des Nutzers, nie von dir aus. Danach sag kurz per `sprich`: \"Ich habe einen Entwicklungsauftrag "
+    "vorgeschlagen. Bitte im Fenster ansehen und entscheiden.\" Der Nutzer entscheidet nur per Klick im kushim-Fenster, nie per "
+    "Stimme; dränge ihn nicht und empfiehl keine Entscheidung. Behaupte nie, ein Auftrag sei angenommen, freigegeben oder "
+    "gestartet, und frag nicht per Stimme nach einer Entscheidung. Lehnt `entwickle` den Vorschlag ab, korrigiere ihn nach dem "
+    "Fehlercode höchstens einmal (keine Links, keine Pfade außerhalb von src/kushim, ui/src, tests und docs, keine geschützten "
+    "Bereiche); bei `voll` oder `kill` nicht erneut versuchen, sondern es kurz sagen."
 )
 MAX_VIEWS = 10                   # nicht abgeholte Ansichten (zeige); ältere fallen weg
+MAX_AUFTRAEGE = stage_auftrag.MAX_OFFEN     # offene Vorschläge (entwickle) samt nicht abgeholten; darüber „voll“
 CANCEL_TEXT = "Abbruch per Stimme: den laufenden Auftrag nicht fortsetzen und nichts Neues beginnen."
 KILL_TEXT = "NOTAUS vom Nutzer: sofort aufhören, keine Werkzeuge mehr benutzen, auf den Nutzer im Terminal warten."
 SPRICH_TOOL = {
@@ -198,6 +210,24 @@ ZEIGE_TOOL = {
             "items": {"type": "object", "required": ["typ"], "properties": {"typ": {"type": "string", "enum": list(stage_schema.BLOCKS)}}}},
     }},
 }
+ENTWICKLE_TOOL = {
+    "name": "entwickle",
+    "description": ("Legt nur einen VORSCHLAG für einen Entwicklungsauftrag an kushim ab; ausgeführt wird damit nichts. Der Nutzer "
+                    "sieht den genauen Text im kushim-Fenster und entscheidet dort per Klick, nie per Stimme. "
+                    "Gedacht für Funktionen, die kushim nicht kann (z. B. eine Simulation, die weder ein eingebautes Modell noch "
+                    "ein Rezept noch sim_eigen abdeckt). Nicht ohne ausdrücklichen Wunsch des Nutzers benutzen. Nur Text: keine "
+                    "Links, keine Pfade außerhalb von src/kushim, ui/src, tests und docs, keine geschützten Bereiche (Sicherheit, "
+                    f"Kanal, Werkstatt, Netz, Regel- und Notaus-Tests). Höchstens {stage_auftrag.MAX_OFFEN} offene Vorschläge; "
+                    "sind es so viele, wird abgelehnt (voll), ältere werden nie verdrängt. Bei aktivem Notaus: abgelehnt (kill)."),
+    "inputSchema": {"type": "object", "required": ["titel", "ziel", "art", "abnahme"], "additionalProperties": False, "properties": {
+        "titel": {"type": "string", "maxLength": stage_auftrag.MAX_TITEL, "description": "Kurzer Titel"},
+        "ziel": {"type": "string", "maxLength": stage_auftrag.MAX_ZIEL, "description": "Was kushim danach können soll, in Worten"},
+        "art": {"type": "string", "enum": list(stage_auftrag.ARTEN)},
+        "abnahme": {"type": "array", "minItems": 1, "maxItems": stage_auftrag.MAX_PUNKTE,
+                    "items": {"type": "string", "maxLength": stage_auftrag.MAX_PUNKT},
+                    "description": "Woran der Nutzer erkennt, dass es fertig ist (prüfbare Punkte)"},
+    }},
+}
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _CODE = re.compile(r"```.*?```", re.S)
 _MARKS = re.compile(r"[`*_#>|]+|^\s*[-+]\s+|^\s*\d+\.\s+", re.M)
@@ -217,8 +247,11 @@ def spoken_text(raw: str) -> str:
 class Channel:
     """MCP-Seite: Handshake, Werkzeugliste, Benachrichtigungen. `out` ist stdout (oder ein Testpuffer)."""
 
-    def __init__(self, out: TextIO, log: Callable[[str], None] = lambda s: print(s, file=sys.stderr, flush=True)):
+    def __init__(self, out: TextIO, log: Callable[[str], None] = lambda s: print(s, file=sys.stderr, flush=True),
+                 root: Path | None = None):
         self.out, self.log = out, log
+        self.root = root                           # für den Notaus-Blick in `propose` (None: nur in Tests ohne Ordner)
+        self.remote_open = 0                       # offene Vorschläge in kushim (meldet die Bridge bei jedem Abruf, `offen=N`)
         self._lock = threading.Lock()
         self.ready = threading.Event()             # erst nach `initialized` dürfen Benachrichtigungen raus
         self._replies: deque[str] = deque(maxlen=MAX_QUEUE)
@@ -228,6 +261,7 @@ class Channel:
         self._perms: dict[str, dict[str, Any]] = {}      # offene Freigabe-Anfragen von Claude (C1), älteste zuerst
         self._fresh: deque[str] = deque()                 # davon noch nicht an kushim gegeben
         self._views: deque[dict[str, Any]] = deque(maxlen=MAX_VIEWS)   # geprüfte Ansichten (zeige), noch nicht abgeholt
+        self._auftraege: deque[dict[str, Any]] = deque()   # geprüfte Vorschläge (entwickle), noch nicht abgeholt (höchstens MAX_AUFTRAEGE)
 
     def say(self, text: str, interim: bool = False) -> None:
         with self._cond:
@@ -244,8 +278,9 @@ class Channel:
         war, steht danach in `last_final`."""
         with self._cond:
             self._expire()
-            if not self._replies and not self._fresh and not self._views and wait > 0:
-                self._cond.wait_for(lambda: bool(self._replies or self._fresh or self._views), timeout=min(wait, MAX_WAIT))
+            if not self._replies and not self._fresh and not self._views and not self._auftraege and wait > 0:
+                self._cond.wait_for(lambda: bool(self._replies or self._fresh or self._views or self._auftraege),
+                                    timeout=min(wait, MAX_WAIT))
                 self._expire()
             texts = list(self._replies)
             self._replies.clear()
@@ -317,11 +352,59 @@ class Channel:
             self._cond.notify_all()
         return {"content": [{"type": "text", "text": "Wird abgeräumt." if view["schliessen"] else "Wird gezeigt."}]}
 
+    def take_auftraege(self) -> list[dict[str, Any]]:
+        """Alle wartenden Vorschläge (älteste zuerst), danach ist die Liste leer. Sie zählen bis zum nächsten Abruf (der den
+        echten Stand meldet) als offen in kushim, damit unterwegs keine Lücke für weitere Vorschläge entsteht."""
+        with self._cond:
+            items = list(self._auftraege)
+            self._auftraege.clear()
+            self.remote_open = min(MAX_AUFTRAEGE, self.remote_open + len(items))
+            return items
+
+    def drop_auftraege(self) -> int:
+        """Notaus: nicht abgeholte Vorschläge verwerfen (fail-closed)."""
+        with self._cond:
+            n = len(self._auftraege)
+            self._auftraege.clear()
+            return n
+
+    def set_remote_open(self, n: int) -> None:
+        """Zahl der offenen Vorschläge in kushim (aus `GET /reply?offen=N`), begrenzt auf 0 bis MAX_AUFTRAEGE."""
+        with self._cond:
+            self.remote_open = max(0, min(int(n), MAX_AUFTRAEGE))
+
+    @staticmethod
+    def _refused(code: str) -> dict[str, Any]:
+        return {"content": [{"type": "text", "text": f"Vorschlag abgelehnt ({code}). Bitte nicht erneut versuchen, kurz sagen."}],
+                "isError": True}
+
+    def propose(self, raw: Any) -> dict[str, Any]:
+        """Werkzeug `entwickle`: prüfen, mit neuer id ablegen. Führt nichts aus; entschieden wird nur per Klick im Fenster.
+        Bei Fehlern nur ein fester Code (nie Text aus der Eingabe). Bei Notaus "kill"; sind schon MAX_AUFTRAEGE offen (in kushim
+        oder noch nicht abgeholt), "voll": Ein neuer Vorschlag verdrängt nie einen älteren, den der Nutzer schon sieht."""
+        if self.root is not None and killswitch.is_triggered(self.root):
+            return self._refused("kill")
+        try:
+            body = stage_auftrag.validate(raw)
+        except stage_auftrag.AuftragError as e:
+            return {"content": [{"type": "text", "text": f"Vorschlag abgelehnt ({e.text}). Bitte Format prüfen."}], "isError": True}
+        entry = {"id": secrets.token_hex(6), **body}             # 12 Zeichen [0-9a-f], passt zu stage_auftrag.ID
+        with self._cond:
+            if len(self._auftraege) + self.remote_open >= MAX_AUFTRAEGE:
+                return self._refused("voll")
+            self._auftraege.append(entry)
+            self._cond.notify_all()
+        return {"content": [{"type": "text", "text": (
+            "Vorschlag abgelegt, noch NICHT angenommen. Der Nutzer entscheidet per Klick im kushim-Fenster. Sag ihm kurz per "
+            "sprich: Ich habe einen Entwicklungsauftrag vorgeschlagen. Bitte im Fenster ansehen und entscheiden.")}]}
+
     def _call_tool(self, params: Any) -> dict[str, Any]:
         params = params if isinstance(params, dict) else {}
         args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         if params.get("name") == "zeige":
             return self.show(args)
+        if params.get("name") == "entwickle":
+            return self.propose(args)
         if params.get("name") != "sprich":
             return {"content": [{"type": "text", "text": "Unbekanntes Werkzeug."}], "isError": True}
         text = spoken_text(args.get("text")) if isinstance(args.get("text"), str) else ""
@@ -362,7 +445,7 @@ class Channel:
         elif method == "notifications/claude/channel/permission_request":
             self.permission_request(msg.get("params"))
         elif method == "tools/list":
-            self._send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [SPRICH_TOOL, ZEIGE_TOOL]}})
+            self._send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [SPRICH_TOOL, ZEIGE_TOOL, ENTWICKLE_TOOL]}})
         elif method == "tools/call":
             self._send({"jsonrpc": "2.0", "id": mid, "result": self._call_tool(msg.get("params"))})
         elif method == "ping":
@@ -425,17 +508,24 @@ def make_http(channel: Channel, root: Path, token: str, port: int = 0) -> Thread
             url = urlsplit(self.path)
             if url.path != "/reply":
                 return self._reply(404, {"error": "not_found"})
+            query = parse_qs(url.query)
             try:
-                wait = float(parse_qs(url.query).get("wait", ["0"])[0])
+                wait = float(query.get("wait", ["0"])[0])
             except ValueError:
                 return self._reply(400, {"error": "bad_wait"})
+            offen = query.get("offen", ["0"])[0]                    # offene Vorschläge in kushim (fehlt: 0)
+            if not re.fullmatch(r"[0-9]{1,2}", offen):
+                return self._reply(400, {"error": "bad_offen"})
+            channel.set_remote_open(int(offen))
             if killswitch.is_triggered(root):
                 return self._reply(423, {"error": "kill_switch"})
             texts, perms = channel.take_events(max(0.0, min(wait, MAX_WAIT)) if wait == wait else 0.0)     # NaN wird 0
             views = channel.take_views()
-            if (texts or perms or views) and killswitch.is_triggered(root):     # Notaus während des Wartens: nichts mehr weitergeben
+            auftraege = channel.take_auftraege()
+            if (texts or perms or views or auftraege) and killswitch.is_triggered(root):     # Notaus während des Wartens: nichts mehr weitergeben
                 return self._reply(423, {"error": "kill_switch"})
-            self._reply(200, {"texts": texts, "permissions": perms, "views": views, "final": bool(texts) and channel.last_final})
+            self._reply(200, {"texts": texts, "permissions": perms, "views": views, "auftraege": auftraege,
+                              "final": bool(texts) and channel.last_final})
 
         def do_POST(self) -> None:
             if not self._allowed():
@@ -474,10 +564,14 @@ def make_http(channel: Channel, root: Path, token: str, port: int = 0) -> Thread
 
 
 def watch_kill(channel: Channel, root: Path, stop: threading.Event, interval: float = 1.0) -> None:
-    """Meldet den Notaus einmal an Claude (kind="kill"), sobald er ausgelöst wird; nach dem Aufheben wieder scharf."""
+    """Meldet den Notaus einmal an Claude (kind="kill"), sobald er ausgelöst wird; nach dem Aufheben wieder scharf.
+    Solange der Notaus aktiv ist, verwirft er bei jedem Takt nicht abgeholte Vorschläge (auch solche, die knapp vor dem Notaus
+    angenommen wurden): Nach dem Aufheben taucht keiner davon auf."""
     told = False
     while not stop.wait(interval):
         fired = killswitch.is_triggered(root)
+        if fired:
+            channel.drop_auftraege()                            # jeder Takt, unabhängig vom Handshake
         if fired and not told and channel.ready.is_set():
             channel.deny_all()                                  # offene Freigaben: ablehnen (fail-closed)
             channel.notify(KILL_TEXT, {"kind": "kill"})
@@ -515,7 +609,7 @@ def main(root: Path | None = None) -> int:
     root = root or Path(__file__).resolve().parents[3]
     sys.stdout.reconfigure(encoding="utf-8")                  # Claude Code liest UTF-8; Windows-Pipes wären cp1252
     sys.stdin.reconfigure(encoding="utf-8")
-    channel = Channel(sys.stdout)
+    channel = Channel(sys.stdout, root=root)
     owner = other_owner(root)
     if owner is not None:                                      # Hintergrund-Sitzung/Agent: nur MCP, kein HTTP, Datei bleibt
         channel.log(f"[kushim-channel] ein anderer kushim-Channel (pid {owner}) ist aktiv; dieser bleibt stumm")

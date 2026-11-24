@@ -44,6 +44,8 @@ PATIENCE = 180.0                # so lange wartet eine Runde auf Claude, danach 
 ANNOUNCE_EVERY = 2.0            # so oft fragt die Schleife im Leerlauf nach verspäteten Antworten
 MAX_ANNOUNCED = 200             # gemerkte, schon angesagte Freigabe-Anfragen
 TASK_NAME = "Claude arbeitet"   # nur Name in der Aufgabenliste (nie gesprochen)
+AUFTRAG_NOTE = "Neuer Entwicklungsauftrag im Fenster. Bitte dort ansehen."    # eigene Ansage (mit Signalton), P7 Stufe 2
+AUFTRAG_NOTE_EVERY = 60.0       # höchstens eine Vorschlags-Ansage je 60 s (Safety-Audit N1); weitere nur in der Karte
 
 
 class ClaudeChat:
@@ -57,6 +59,8 @@ class ClaudeChat:
         self.bridge, self.tasks, self.patience, self.clock = bridge, tasks, patience, clock
         self._next_announce = 0.0
         self._announced: list[str] = []         # request_ids, die schon vorgelesen wurden (neueste hinten)
+        self._announced_auftraege: list[str] = []   # ids der Vorschläge (entwickle), die schon angesagt wurden
+        self._last_auftrag_note = float("-inf")     # Zeit der letzten Vorschlags-Ansage (Ratenbegrenzung)
         self._fillers = 0                       # wie viele Füllwörter schon gesagt wurden (bestimmt das nächste)
         self._request: Any = None               # (key, Token) der offenen Anfrage an Claude, sonst None
         # Haken für das Live-Transkript: bekommt direkt nach `bridge.send` dessen Status ("ok", "not_running", "kill", ...).
@@ -91,6 +95,23 @@ class ClaudeChat:
         self._announced.extend(p.request_id for p in new)
         del self._announced[:-MAX_ANNOUNCED]
         return [earcon.mark(speakable.announce(p)) for p in new]
+
+    def auftrag_notes(self) -> list[str]:
+        """Neue Vorschläge für einen Entwicklungsauftrag (entwickle): einmal je Abruf derselbe feste Satz mit Signalton, egal
+        wie viele neu sind. Nie Text von Claude; angenommen wird nur per Klick im Fenster, nie per Stimme."""
+        store = getattr(self.bridge, "auftraege", None)
+        if store is None:
+            return []
+        new = [i for i in store.open_ids() if i not in self._announced_auftraege]
+        if not new:
+            return []
+        self._announced_auftraege.extend(new)
+        del self._announced_auftraege[:-MAX_ANNOUNCED]
+        now = self.clock()
+        if now - self._last_auftrag_note < AUFTRAG_NOTE_EVERY:
+            return []                                 # höchstens eine Ansage je 60 s; weitere nur still in der Karte
+        self._last_auftrag_note = now
+        return [earcon.mark(AUFTRAG_NOTE)]
 
     # --- offene Anfrage: "abbrechen" erreicht Claude, bis ein Ergebnis da ist (auch nach SILENT und LATE)
     def _open(self) -> Any:
@@ -161,14 +182,18 @@ class ClaudeChat:
             if token.cancelled():
                 return
             notes = self.permission_notes()
+            werk = self.auftrag_notes()               # neuer Vorschlag (entwickle): eigene Ansage, die Runde läuft weiter
             if stopped():                             # während des Abrufs unterbrochen: nachreichen statt verwerfen
-                self.defer(notes + (texts if status == "ok" else []))
+                self.defer(notes + werk + (texts if status == "ok" else []))
                 if (status == "ok" and texts and final) or status in ("kill", "not_running"):
                     self._close(mine)                 # nur die eigene Anfrage; eine neuere bleibt offen
                 return
             if notes:                                 # eigene Ansagen und Claudes Text getrennt (nie ein String: H1)
-                yield from notes + texts
+                yield from notes + werk + texts
                 return                                # bei einer Freigabe wartet Claude: Runde beenden, Anfrage bleibt offen
+            if werk:                                  # Claude wartet nicht auf die Annahme: danach normal weiter
+                yield from werk
+                said = True
             if texts:
                 yield from texts
                 said = heard = True
@@ -211,5 +236,5 @@ class ClaudeChat:
             self._close()                             # das verspätete Ergebnis ist da
         elif status == "kill":
             self._close()
-        parts = self.permission_notes() + (texts if status == "ok" else [])
+        parts = self.permission_notes() + self.auftrag_notes() + (texts if status == "ok" else [])
         return parts or None
