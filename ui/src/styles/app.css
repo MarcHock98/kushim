@@ -58,6 +58,10 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 .ap-preview { margin: 0; max-height: min(220px, 30vh); overflow: auto; padding: var(--s-3); background: var(--bg-0); border: 1px solid var(--line); border-radius: var(--r-md); font-family: var(--font-mono); font-size: var(--fs-sm); white-space: pre-wrap; word-break: break-word; }
 .ap-actions { display: flex; gap: var(--s-4); }
 .ap-btn { flex: 1 1 0; }
+/* P7 Stufe 2: Karte „Entwicklungsauftrag“ (gleiche Leiste wie Freigaben; Status nach dem Annehmen als Wort, nie nur Farbe) */
+.auftrag-art { color: var(--text); font-weight: 600; }
+.auftrag-status { margin: 0; flex: 1 1 auto; align-self: center; min-width: 0; color: var(--ok); font-size: var(--fs-sm); }
+.ap-hide { flex: none; }
 .toast { min-height: var(--s-5); padding: 0; color: var(--text-muted); font-size: var(--fs-sm); }
 
 /* Verlauf: du in Bernstein, kushim im Cyan-Bogen, Einträge durch Haarlinien getrennt, der neueste hervorgehoben */
