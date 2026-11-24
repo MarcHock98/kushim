@@ -70,10 +70,15 @@ GESCHUETZTE_DATEIEN = frozenset({
     "tests/test_ui_rules.py", "tests/test_rules.py", "tests/test_killswitch.py",
     "pyproject.toml", "ui/package.json", "ui/package-lock.json", "ui/vite.config.ts", "ui/index.html", "ui/src/test-setup.ts",
     "install.ps1",
+    # Annahme von Entwicklungsaufträgen, Freigabe-Leiste und Signalton (Safety-Audit Werkstatt M3, 2026-11-24): Kleinschreibung
+    "src/kushim/api/werkstatt_api.py", "src/kushim/stage/auftrag.py", "src/kushim/voice/earcon.py",
+    "ui/src/components/auftragcard.tsx", "ui/src/components/permissionbar.tsx", "ui/src/components/approvalbar.tsx",
+    "tests/test_auftrag.py", "tests/test_entwickle.py", "tests/test_werkstatt_api.py", "tests/test_werkstatt_schutz.py",
 })
 GESCHUETZTE_MUSTER = (
     re.compile(r"tests/test_no_egress[^/]*\.py"),
     re.compile(r"tests/test_werkstatt_[^/]*\.py"),
+    re.compile(r"src/kushim/api/approvals[^/]*\.py"),
 )
 # Dateinamen, die in jeder Tiefe geschützt sind: Test-Sammlung und -Konfiguration, Start-Hooks von Python, Vite/Vitest,
 # kushim-Konfiguration, alles, was mit `.git` beginnt (.gitignore, .gitattributes, .gitmodules, ein `.git`-Ordner).

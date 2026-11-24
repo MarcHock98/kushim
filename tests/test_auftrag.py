@@ -101,7 +101,7 @@ def test_paths_outside_allowed_areas_are_rejected(text, reason):
 
 
 @pytest.mark.parametrize("text", [
-    "src/kushim/stage/rezepte/lorenz.json", "ui/src/components/AuftragCard.tsx", "tests/test_rezepte.py", "docs/ui-p7-plan.md",
+    "src/kushim/stage/rezepte/lorenz.json", "ui/src/components/NeueKarte.tsx", "tests/test_rezepte.py", "docs/ui-p7-plan.md",
     "stage/rezepte.py", "components/Neu.tsx", "./src/kushim/api/x.py", "Geschwindigkeit in m/s und km/h", "Ein-/Ausgabe",
     "und/oder", "Brüche wie 3/4 und 1/2.5", "Simulation einer Sicherheitsabschaltung", "Pendel mit Dämpfung γ und Winkel φ",
     "Kraft F = m·a in N/kg", "Version 2.1.310", "z. B. formel.py, App.tsx und README.md",
@@ -180,17 +180,19 @@ def test_digest_binds_to_the_exact_text():
         assert a.digest({**e, **change}) != d
 
 
-def test_store_keeps_at_most_five_open_and_drops_the_oldest():
+def test_store_keeps_at_most_five_open_and_never_displaces_older_ones():
     s = a.AuftragStore()
     ids = [f"id{i:06d}aa" for i in range(7)]
-    for i in ids:
-        assert s.put({"id": i, **OK}) is True
-    assert s.put({"id": ids[-1], **OK}) is False                              # dieselbe id: kein zweiter Eintrag
-    assert s.open_ids() == ids[2:] and s.dropped == 2
+    assert [s.put({"id": i, **OK}) for i in ids] == [True] * 5 + [False] * 2  # voll: neue abgewiesen, ältere bleiben
+    assert s.put({"id": ids[0], **OK}) is False                               # dieselbe id: kein zweiter Eintrag
+    assert s.open_ids() == ids[:5] and s.refused == 2
     item = s.get(ids[3])
     assert item["status"] == "offen" and item["hash"] == a.digest(item)
+    assert s.angenommen(ids[3]) is None
     assert s.accept(ids[3]) is True and s.accept(ids[3]) is False
     assert s.get(ids[3])["status"] == "angenommen" and ids[3] not in s.open_ids()
+    assert s.angenommen(ids[3]) == item["hash"] and s.angenommen(ids[0]) is None and s.angenommen(None) is None
+    assert s.put({"id": ids[3], **OK}) is False                               # angenommene id kommt nie wieder als offen
     for i in [f"nx{i:06d}bb" for i in range(5)]:
         s.put({"id": i, **OK})
     assert len(s.open_ids()) == 5 and s.get(ids[3])["status"] == "angenommen"   # angenommene zählen nicht als offen

@@ -45,6 +45,7 @@ ANNOUNCE_EVERY = 2.0            # so oft fragt die Schleife im Leerlauf nach ver
 MAX_ANNOUNCED = 200             # gemerkte, schon angesagte Freigabe-Anfragen
 TASK_NAME = "Claude arbeitet"   # nur Name in der Aufgabenliste (nie gesprochen)
 AUFTRAG_NOTE = "Neuer Entwicklungsauftrag im Fenster. Bitte dort ansehen."    # eigene Ansage (mit Signalton), P7 Stufe 2
+AUFTRAG_NOTE_EVERY = 60.0       # höchstens eine Vorschlags-Ansage je 60 s (Safety-Audit N1); weitere nur in der Karte
 
 
 class ClaudeChat:
@@ -59,6 +60,7 @@ class ClaudeChat:
         self._next_announce = 0.0
         self._announced: list[str] = []         # request_ids, die schon vorgelesen wurden (neueste hinten)
         self._announced_auftraege: list[str] = []   # ids der Vorschläge (entwickle), die schon angesagt wurden
+        self._last_auftrag_note = float("-inf")     # Zeit der letzten Vorschlags-Ansage (Ratenbegrenzung)
         self._fillers = 0                       # wie viele Füllwörter schon gesagt wurden (bestimmt das nächste)
         self._request: Any = None               # (key, Token) der offenen Anfrage an Claude, sonst None
         # Haken für das Live-Transkript: bekommt direkt nach `bridge.send` dessen Status ("ok", "not_running", "kill", ...).
@@ -105,6 +107,10 @@ class ClaudeChat:
             return []
         self._announced_auftraege.extend(new)
         del self._announced_auftraege[:-MAX_ANNOUNCED]
+        now = self.clock()
+        if now - self._last_auftrag_note < AUFTRAG_NOTE_EVERY:
+            return []                                 # höchstens eine Ansage je 60 s; weitere nur still in der Karte
+        self._last_auftrag_note = now
         return [earcon.mark(AUFTRAG_NOTE)]
 
     # --- offene Anfrage: "abbrechen" erreicht Claude, bis ein Ergebnis da ist (auch nach SILENT und LATE)

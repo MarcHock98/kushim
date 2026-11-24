@@ -23,7 +23,7 @@ export interface Auftrag {
 export const AUFTRAG_ART_LABEL: Record<AuftragArt, string> = {
   rezept: "Rezept", simulation: "Simulation", baustein: "Baustein", ansicht: "Ansicht", sonstiges: "Sonstiges",
 };
-export const WERKSTATT_HINT = "kushim baut das in einem eigenen, sichtbaren Werkstatt-Fenster; geschützte Bereiche (Sicherheit, Kanal, Tests) sind gesperrt.";
+export const WERKSTATT_HINT = "kushim baut das in einem eigenen, sichtbaren Werkstatt-Fenster. Geschützte Bereiche werden vor jeder Übernahme automatisch geprüft und dürfen nicht geändert werden.";
 export const ACCEPTED_TEXT = "angenommen, Werkstatt startet (kommt im nächsten Schritt)";
 
 const ID = /^[a-z0-9]{8,16}$/;
@@ -80,7 +80,7 @@ export function AuftragCard({ auftrag, more, onDecide, onHide }: Props) {
     <section className="approval auftrag" role={open ? "alertdialog" : "region"} aria-labelledby="wa-title"
       aria-describedby="wa-text" onKeyDown={open ? onKey : undefined}>
       <h2 id="wa-title">Entwicklungsauftrag</h2>
-      <p className="ap-note">Vorschlag von kushim, Art: <span className="auftrag-art">{AUFTRAG_ART_LABEL[auftrag.art]}</span></p>
+      <p className="ap-note">Vorschlag von Claude (über kushim), Art: <span className="auftrag-art">{AUFTRAG_ART_LABEL[auftrag.art]}</span></p>
       <p className="ap-note">Genauer Text (nur zur Ansicht):</p>
       <pre id="wa-text" className="ap-preview" tabIndex={0}>{exactText(auftrag)}</pre>
       <p className="ap-note">{WERKSTATT_HINT}</p>

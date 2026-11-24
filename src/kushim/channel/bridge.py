@@ -82,6 +82,10 @@ class Bridge:
         self.last_final = True                  # war beim letzten Abholen ein Ergebnis dabei (sonst nur ein Zwischenstand)?
         self.imitations = 0                     # ersetzte Texte, die wie Systemansagen klangen (für Protokoll und Tests)
 
+    def on_kill(self) -> None:
+        """Aktion des Notaus im Sprachprozess (KillSwitch): offene Vorschläge sofort verwerfen, nicht erst bei `werkstatt.get`."""
+        self.auftraege.clear_open()
+
     def pending(self) -> list[Permission]:
         """Kopie der offenen Freigabe-Anfragen (thread-sicher)."""
         with self._perm_lock:
@@ -127,8 +131,10 @@ class Bridge:
     def fetch(self, wait: float = 0.0) -> tuple[str, list[str]]:
         """(Status, Texte). Wartet bis `wait` Sekunden auf eine Antwort (höchstens MAX_WAIT)."""
         wait = max(0.0, min(float(wait), MAX_WAIT))
+        offen = len(self.auftraege.open_ids())          # der Channel lehnt neue Vorschläge ab, wenn schon MAX_AUFTRAEGE offen sind
+        query = f"wait={wait:g}" + (f"&offen={min(offen, MAX_AUFTRAEGE)}" if offen else "")
         try:
-            data = self._call("GET", f"/reply?wait={wait:g}", timeout=wait + 5.0)
+            data = self._call("GET", f"/reply?{query}", timeout=wait + 5.0)
         except (OSError, ValueError) as e:
             return self._status(e), []
         texts = data.get("texts") if isinstance(data, dict) else None

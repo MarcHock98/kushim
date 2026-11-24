@@ -657,6 +657,9 @@ def _main(argv: list[str] | None = None) -> int:
                                                   whisper_device=plan.whisper_device,
                                                   whisper_index=plan.whisper_index)
             tts = getattr(pipeline, "tts", None)
+            _werk_bridge = getattr(getattr(pipeline, "chat", None), "bridge", None)
+            if _werk_bridge is not None and hasattr(_werk_bridge, "on_kill") and isinstance(getattr(kill, "actions", None), list):
+                kill.actions.append(_werk_bridge.on_kill)       # Notaus: offene Entwicklungsaufträge sofort verwerfen (N4)
             pipeline.handle = talklog.timed(pipeline.handle, metrics=lambda: pipeline.metrics)   # Ergebnis, Dauer, Kennzahlen
             raw_ack = ack
 

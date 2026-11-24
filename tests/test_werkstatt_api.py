@@ -25,6 +25,13 @@ def make(tmp_path, audit=True):
     return core, store, log
 
 
+def rejected(log):
+    """Nur abgewiesene Versuche im Audit: (Code, Form der id), nie Inhalt."""
+    assert all(e == "werkstatt" and d.startswith("ui abgewiesen ") for e, d in log), log
+    assert "GEHEIMWORT" not in repr(log) and "Doppelstern" not in repr(log)
+    return [tuple(d.split(" ")[2:]) for _, d in log]
+
+
 def call(core, type_, **m):
     return json.loads(core.handle(json.dumps({"token": TOKEN, "type": type_, **m})))
 
@@ -74,7 +81,8 @@ def test_hash_binds_to_the_exact_text(tmp_path):
     for bad in ("0" * 64, a.digest({"id": AID, **OK, "titel": "anders"}), "", "x" * 500, "ä" * 64):
         assert decide(core, store, hash=bad) == {"ok": False, "error": "stale"}
     assert decide(core, store, "ablehnen", hash="0" * 64) == {"ok": False, "error": "stale"}
-    assert store.get(AID)["status"] == "offen" and log == [] and not (tmp_path / "run").exists()
+    assert store.get(AID)["status"] == "offen" and not (tmp_path / "run").exists()
+    assert rejected(log) == [("stale", "id:gueltig")] * 6
 
 
 def test_confirm_is_required_for_every_decision(tmp_path):
@@ -84,7 +92,8 @@ def test_confirm_is_required_for_every_decision(tmp_path):
         assert decide(core, store, "ablehnen", **over) == {"ok": False, "error": "confirm_required"}
     msg = {"id": AID, "hash": store.get(AID)["hash"], "entscheidung": "annehmen"}
     assert call(core, "werkstatt.decide", **msg) == {"ok": False, "error": "confirm_required"}
-    assert store.get(AID)["status"] == "offen" and log == [] and not (tmp_path / "run").exists()
+    assert store.get(AID)["status"] == "offen" and not (tmp_path / "run").exists()
+    assert rejected(log) == [("confirm_required", "id:gueltig")] * 9
 
 
 def test_bad_requests_wrong_ids_and_paths(tmp_path):
@@ -97,7 +106,9 @@ def test_bad_requests_wrong_ids_and_paths(tmp_path):
                    "C:\\x\\a1b2c3d4", "a1b2c3d4e5f6.json", "%2e%2e%2fa1b2"):
         assert decide(core, store, aid=bad_id) == {"ok": False, "error": "bad_id"}
     assert decide(core, store, aid="ffffffffffff") == {"ok": False, "error": "none"}
-    assert not (tmp_path / "run").exists() and log == []
+    assert not (tmp_path / "run").exists()
+    assert rejected(log) == ([("bad_request", "id:gueltig")] * 7 + [("bad_request", "id:fehlt")]
+                             + [("bad_id", "id:ungueltig")] * 10 + [("none", "id:gueltig")])
     for bad_id in ("../x1234567", "a", "A1234567"):
         with pytest.raises(wa.ApiError):
             wa.auftrag_path(tmp_path, bad_id)
@@ -114,7 +125,7 @@ def test_kill_switch_blocks_every_decision_and_clears_open_proposals(tmp_path):
     assert store.items() == []                                                         # fail-closed: offene verworfen
     killswitch.clear(tmp_path)
     assert call(core, "werkstatt.get") == {"ok": True, "auftraege": []}                # kommen nicht wieder
-    assert log == []
+    assert rejected(log) == [("kill", "id:gueltig")] * 2
 
 
 def test_existing_file_or_write_error_keeps_the_proposal_open(tmp_path, monkeypatch):
@@ -131,7 +142,8 @@ def test_existing_file_or_write_error_keeps_the_proposal_open(tmp_path, monkeypa
     monkeypatch.setattr(wa.os, "replace", boom)
     assert decide(core, store) == {"ok": False, "error": "not_saved"}
     assert not target.exists() and list(target.parent.iterdir()) == []                # Temp-Datei aufgeräumt
-    assert store.get(AID)["status"] == "offen" and log == []
+    assert store.get(AID)["status"] == "offen"
+    assert rejected(log) == [("not_saved", "id:gueltig")] * 2
 
 
 def test_two_clicks_at_once_decide_only_once(tmp_path):
@@ -144,7 +156,37 @@ def test_two_clicks_at_once_decide_only_once(tmp_path):
         t.join(5)
     assert sum(r.get("ok") is True for r in results) == 1
     assert all(r == {"ok": False, "error": "already"} for r in results if not r["ok"])
-    assert len(log) == 1
+    assert [d for _, d in log if not d.startswith("ui abgewiesen")] == [f"ui angenommen {AID}"]
+    assert sorted(d for _, d in log if d.startswith("ui abgewiesen")) == ["ui abgewiesen already id:gueltig"] * 7
+
+
+def test_rejected_attempts_are_audited_with_code_and_id_form_only(tmp_path):
+    core, store, log = make(tmp_path)
+    decide(core, store, hash="0" * 64)
+    decide(core, store, confirm=False)
+    decide(core, store, aid="GEHEIMWORT-ID")
+    call(core, "werkstatt.decide", hash="x", entscheidung="annehmen", confirm=True)
+    decide(core, store, aid="ffffffffffff")
+    decide(core, store)
+    decide(core, store)
+    killswitch.trigger(tmp_path)
+    decide(core, store, "ablehnen", aid="ffffffffffff")
+    assert [d for _, d in log] == [
+        "ui abgewiesen stale id:gueltig", "ui abgewiesen confirm_required id:gueltig", "ui abgewiesen bad_id id:ungueltig",
+        "ui abgewiesen bad_request id:fehlt", "ui abgewiesen none id:gueltig", f"ui angenommen {AID}",
+        "ui abgewiesen already id:gueltig", "ui abgewiesen kill id:gueltig"]
+    assert "GEHEIMWORT" not in repr(log) and "ffffffffffff" not in repr(log) and "0" * 64 not in repr(log)
+
+
+def test_register_returns_angenommen_for_the_window_starter(tmp_path):
+    store = a.AuftragStore()
+    store.put({"id": AID, **OK})
+    core = ApiCore(TOKEN)
+    angenommen = wa.register_werkstatt(core, store, tmp_path)
+    assert angenommen(AID) is None
+    decide(core, store)
+    assert angenommen(AID) == a.digest({"id": AID, **OK}) == store.angenommen(AID)
+    assert angenommen("ffffffffffff") is None and angenommen("../x") is None
 
 
 def test_audit_errors_do_not_undo_the_decision(tmp_path):

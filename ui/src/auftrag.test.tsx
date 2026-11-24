@@ -34,8 +34,10 @@ describe("Karte allein", () => {
     expect(pre.textContent).toBe(`Titel: <b>fett</b> & so\nZiel: ${A.ziel}\nAbnahme:\n1. <img src=x onerror=alert(1)>\n2. zwei`);
     expect(card.querySelector("b, img")).toBeNull();                                  // nie als HTML
     expect(within(card).getByText("Simulation")).toBeInTheDocument();
+    expect(within(card).getByText(/^Vorschlag von Claude \(über kushim\), Art:/)).toBeInTheDocument();   // nicht „von kushim“
+    expect(card.textContent).not.toContain("sind gesperrt");
     expect(within(card).getByText(WERKSTATT_HINT)).toBeInTheDocument();
-    expect(WERKSTATT_HINT).toBe("kushim baut das in einem eigenen, sichtbaren Werkstatt-Fenster; geschützte Bereiche (Sicherheit, Kanal, Tests) sind gesperrt.");
+    expect(WERKSTATT_HINT).toBe("kushim baut das in einem eigenen, sichtbaren Werkstatt-Fenster. Geschützte Bereiche werden vor jeder Übernahme automatisch geprüft und dürfen nicht geändert werden.");
     expect(within(card).getByText("Annehmen geht nur hier per Klick, nie per Stimme.")).toBeInTheDocument();
   });
 

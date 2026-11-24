@@ -22,8 +22,9 @@ Fehler: `AuftragError(code, grund)` mit festen Codes (`bad_auftrag`, `too_large`
 `bad_art`, `bad_abnahme`, `bad_punkt_N`) und festen Gründen (`typ`, `leer`, `lang`, `zeichen`, `link`, `pfad`, `geschuetzt`,
 `system`). Nie Text aus der Eingabe.
 
-Ablage: `AuftragStore` (Bridge, im Sprachprozess) hält höchstens MAX_OFFEN offene Vorschläge; kommt ein weiterer, fällt der
-älteste offene weg (gilt als abgelehnt). Angenommene bleiben zur Anzeige (höchstens MAX_ANGENOMMEN). Nur Standardbibliothek.
+Ablage: `AuftragStore` (Bridge, im Sprachprozess) hält höchstens MAX_OFFEN offene Vorschläge; ein weiterer wird abgewiesen
+(der Channel sagt Claude dann „voll“), ältere werden nie verdrängt. Angenommene bleiben zur Anzeige (höchstens MAX_ANGENOMMEN),
+ihr Hash zusätzlich in `angenommen(id)` für den Starter der Werkstatt. Nur Standardbibliothek.
 """
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ MAX_PUNKTE = 8
 MAX_PUNKT = 200
 MAX_OFFEN = 5                    # offene Vorschläge; ältere fallen weg
 MAX_ANGENOMMEN = 5               # angenommene, nur noch zur Anzeige
+MAX_GEMERKT = 100                # angenommene id → Hash im Speicher des Prozesses (für den Starter der Werkstatt)
 MAX_RAW = 16 * 1024              # Rohgröße der Eingabe (JSON), bevor irgendetwas bereinigt wird
 ID = re.compile(r"[a-z0-9]{8,16}")
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -132,7 +134,10 @@ _PROTECTED_NAME = re.compile(
     r"(?:^|[\s/\\\"'`(\[,;])(?:test[ _]no[ _]egress\w*\.py|test[ _]ui[ _]rules\.py|test[ _]rules\.py|test[ _]killswitch\.py|"
     r"test[ _]werkstatt\w*\.py|conftest\.py|pyproject\.toml|package(?:-lock)?\.json|vite\.config\.ts|test-setup\.ts|"
     r"install\.ps1|config[\w.\-]*\.toml|wakewords[\w.\-]*\.toml|\.gitignore|\.gitattributes|settings(?:\.local)?\.json|"
-    r"killswitch\.py|imitation\.py|loopback\.py|\.claude\b|\.git\b)")
+    r"killswitch\.py|imitation\.py|loopback\.py|\.claude\b|\.git\b|"
+    # Annahme der Aufträge, Freigabe-Leiste und Signalton (Safety-Audit Werkstatt M3); dieselbe Liste wie werkstatt/schutz.py
+    r"werkstatt[ _]api\.py|approvals\w*\.py|auftrag\.py|earcon\.py|auftragcard\.tsx|permissionbar\.tsx|approvalbar\.tsx|"
+    r"test[ _]auftrag\.py|test[ _]entwickle\.py)(?!\w)")
 _KNOWN_ROOT = set(_SHORT_OK) | set(_PROTECTED_SEGMENT) | {"src", "ui", "tests", "docs", "tools", "assets", "bin", "users",
                                                           "windows", "program files", "appdata", "home", "etc", "usr", "var",
                                                           "tmp", "dev", "proc", "system32"}
@@ -308,23 +313,30 @@ class AuftragStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._items: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self.dropped = 0                                 # wegen MAX_OFFEN verdrängte (gelten als abgelehnt)
+        self._accepted: OrderedDict[str, str] = OrderedDict()   # id → Hash aller angenommenen (für den Starter der Werkstatt)
+        self.refused = 0                                 # wegen MAX_OFFEN abgewiesene neue Vorschläge (ältere bleiben)
 
     def put(self, entry: dict[str, Any]) -> bool:
-        """Legt einen geprüften Vorschlag (aus `check_stored`) als offen ab. False, wenn die id schon bekannt ist."""
+        """Legt einen geprüften Vorschlag (aus `check_stored`) als offen ab. False, wenn die id schon bekannt ist oder schon
+        MAX_OFFEN offen sind: Ein neuer Vorschlag verdrängt nie einen älteren, den der Nutzer vielleicht schon liest."""
         with self._lock:
-            if entry["id"] in self._items:
+            if entry["id"] in self._items or entry["id"] in self._accepted:
+                return False
+            if sum(1 for v in self._items.values() if v["status"] == "offen") >= MAX_OFFEN:
+                self.refused += 1
                 return False
             item = {k: entry[k] for k in ("id", *FELDER)}
             item["abnahme"] = list(item["abnahme"])
             item["hash"] = digest(item)
             item["status"] = "offen"
             self._items[entry["id"]] = item
-            open_ids = [i for i, v in self._items.items() if v["status"] == "offen"]
-            for old in open_ids[:-MAX_OFFEN]:            # ältere offene fallen weg
-                del self._items[old]
-                self.dropped += 1
             return True
+
+    def angenommen(self, aid: str) -> str | None:
+        """Hash des angenommenen Auftrags `aid` (so wie er angenommen wurde), sonst None. Für den Starter des Werkstatt-Fensters:
+        Er gleicht die Datendatei damit ab. Bleibt auch, wenn der Eintrag aus der Anzeige fällt."""
+        with self._lock:
+            return self._accepted.get(aid) if isinstance(aid, str) else None
 
     def items(self) -> list[dict[str, Any]]:
         """Kopie aller Einträge (älteste zuerst)."""
@@ -351,6 +363,9 @@ class AuftragStore:
             if v is None or v["status"] != "offen":
                 return False
             v["status"] = "angenommen"
+            self._accepted[aid] = v["hash"]
+            while len(self._accepted) > MAX_GEMERKT:
+                self._accepted.popitem(last=False)
             done = [i for i, x in self._items.items() if x["status"] == "angenommen"]
             for old in done[:-MAX_ANGENOMMEN]:
                 del self._items[old]

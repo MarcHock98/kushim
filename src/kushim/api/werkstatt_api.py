@@ -11,7 +11,10 @@ Vorschläge (`Bridge.auftraege`, geprüft in stage/auftrag.py) liegen. Die Oberf
   - Annehmen schreibt `run/werkstatt/<id>/auftrag.json` (fester Pfad, id nur [a-z0-9]{8,16}, atomar über eine neue Temp-Datei)
     und setzt den Status auf `angenommen`. Das ist nur die Datendatei für das spätere Werkstatt-Fenster: Hier startet NICHTS.
   - Ablehnen verwirft den Vorschlag.
-  - Audit: Ereignis "werkstatt", Detail nur Ergebnis und id (nie Titel, Ziel oder Abnahme).
+  - Audit: Ereignis "werkstatt", Detail nur Ergebnis und id (nie Titel, Ziel oder Abnahme). Abgewiesene Versuche ebenfalls:
+    "ui abgewiesen <code> id:<gueltig|ungueltig|fehlt>" (nur Code und Form der id, nie die Eingabe).
+- `register_werkstatt` gibt `angenommen(id) -> hash | None` zurück (dasselbe wie `AuftragStore.angenommen`): Der Starter des
+  Werkstatt-Fensters gleicht damit die Datendatei mit dem ab, was der Nutzer in diesem Prozess angenommen hat.
 Entschieden wird nur per Klick in der Oberfläche; einen Weg über die Stimme gibt es nicht.
 """
 from __future__ import annotations
@@ -71,8 +74,9 @@ def write_auftrag(root: Path, entry: dict[str, Any]) -> Path:
 
 
 def register_werkstatt(core: ApiCore, store: AuftragStore, root: Path,
-                       audit: Callable[[str, str], None] | None = None) -> None:
-    """`store`: die Vorschläge der Brücke (`Bridge.auftraege`). `audit(event, detail)`: Audit-Eintrag ohne Inhalt."""
+                       audit: Callable[[str, str], None] | None = None) -> Callable[[str], str | None]:
+    """`store`: die Vorschläge der Brücke (`Bridge.auftraege`). `audit(event, detail)`: Audit-Eintrag ohne Inhalt.
+    Gibt `angenommen(id) -> hash | None` zurück (für den Starter des Werkstatt-Fensters)."""
     lock = threading.Lock()                        # zwei Klicks gleichzeitig: nur einer entscheidet
 
     def killed() -> bool:
@@ -93,6 +97,15 @@ def register_werkstatt(core: ApiCore, store: AuftragStore, root: Path,
                               for v in store.items()]}
 
     def decide(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return decide_checked(payload)
+        except ApiError as e:                      # abgewiesene Versuche ins Audit: nur Code und Form der id
+            aid = payload.get("id")
+            form = "fehlt" if aid is None else "gueltig" if isinstance(aid, str) and stage_auftrag.ID.fullmatch(aid) else "ungueltig"
+            write_audit(f"ui abgewiesen {e.code} id:{form}")
+            raise
+
+    def decide_checked(payload: dict[str, Any]) -> dict[str, Any]:
         aid, digest, choice = payload.get("id"), payload.get("hash"), payload.get("entscheidung")
         if not isinstance(aid, str) or not isinstance(digest, str) or choice not in ENTSCHEIDUNGEN:
             raise ApiError("bad_request")
@@ -129,3 +142,4 @@ def register_werkstatt(core: ApiCore, store: AuftragStore, root: Path,
 
     core.register("werkstatt.get", get)
     core.register("werkstatt.decide", decide)
+    return store.angenommen

@@ -19,7 +19,7 @@ const LONG: Record<TtsState, string> = {
   loading: "Stimme lädt", ready: "Stimme bereit", cpu: "Stimme langsam (CPU)", failed: "Stimme aus, nur Text", off: "Stimme aus, nur Text" };
 const SHORT: Record<TtsState, string> = { loading: "lädt", ready: "bereit", cpu: "CPU", failed: "nur Text", off: "nur Text" };
 const POLLS = new Set(["safety.status", "voice.state", "approvals.get", "transcript.get", "safety.overview", "stage.get", "usage.get",
-  "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks"]);
+  "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks", "werkstatt.get"]);
 
 afterEach(() => {
   cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); invoke.mockReset();

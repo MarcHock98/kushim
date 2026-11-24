@@ -54,11 +54,22 @@ def test_tool_is_listed_with_a_strict_schema_and_an_honest_description():
 def test_instructions_only_on_explicit_wish_never_claim_acceptance():
     text = ch.INSTRUCTIONS
     assert "nur auf ausdrücklichen Wunsch des Nutzers" in text.replace("Benutze es nur auf", "nur auf")
-    assert "Ich habe einen Entwicklungsauftrag vorgeschlagen, bitte im Fenster annehmen." in text
+    assert "Ich habe einen Entwicklungsauftrag vorgeschlagen. Bitte im Fenster ansehen und entscheiden." in text
     assert "nie per Stimme" in text and "Behaupte nie, ein Auftrag sei angenommen" in text
     # der vorgeschlagene Satz selbst ist keine nachgeahmte Systemansage (sonst würde `sprich` ihn ersetzen)
     from kushim.safety import imitation
-    assert not imitation.imitates_system("Ich habe einen Entwicklungsauftrag vorgeschlagen, bitte im Fenster annehmen.")
+    assert not imitation.imitates_system("Ich habe einen Entwicklungsauftrag vorgeschlagen. Bitte im Fenster ansehen und entscheiden.")
+
+
+def test_texts_are_neutral_and_never_push_for_acceptance():
+    """N2: kein Drängen. Weder Anweisung noch Werkzeugtext noch Rückmeldung bitten um eine Annahme."""
+    out = io.StringIO()
+    reply = call(ch.Channel(out, log=lambda s: None), out, OK)["content"][0]["text"]
+    for text in (ch.INSTRUCTIONS, ch.ENTWICKLE_TOOL["description"], reply):
+        lowered = text.lower()
+        assert "bitte im fenster annehmen" not in lowered and "bitte annehmen" not in lowered
+        assert "nimmt ihn dort per klick an" not in lowered
+    assert "dränge ihn nicht" in ch.INSTRUCTIONS and "Bitte im Fenster ansehen und entscheiden." in reply
 
 
 def test_entwickle_validates_assigns_an_id_and_queues_without_any_effect():
@@ -70,13 +81,59 @@ def test_entwickle_validates_assigns_an_id_and_queues_without_any_effect():
     assert len(items) == 1 and a.ID.fullmatch(items[0]["id"]) and {k: items[0][k] for k in a.FELDER} == OK
     assert c.take_auftraege() == [] and c.take() == []                       # nichts vorgelesen, nichts gesendet
     assert [l for l in lines(out) if "method" in l] == []                    # keine Benachrichtigung an Claude o. Ä.
-    ids = set()
-    for _ in range(7):
-        call(c, out, OK)
+    c.set_remote_open(0)                                                      # die Bridge meldet: nichts offen
+    results = [call(c, out, OK) for _ in range(7)]
+    assert [r.get("isError", False) for r in results] == [False] * 5 + [True] * 2
+    assert results[-1]["content"][0]["text"] == "Vorschlag abgelehnt (voll). Bitte nicht erneut versuchen, kurz sagen."
     queued = c.take_auftraege()
-    assert len(queued) == ch.MAX_AUFTRAEGE == 5                               # ältere fallen weg
-    ids = {q["id"] for q in queued}
-    assert len(ids) == 5
+    assert len(queued) == ch.MAX_AUFTRAEGE == 5                               # die ersten fünf bleiben, nichts verdrängt
+    assert len({q["id"] for q in queued}) == 5
+
+
+def test_full_counts_open_proposals_in_kushim_and_those_in_transit():
+    out = io.StringIO()
+    c = ch.Channel(out, log=lambda s: None)
+    c.set_remote_open(4)
+    assert "isError" not in call(c, out, OK)
+    assert call(c, out, OK)["isError"] is True                               # 4 in kushim + 1 wartend = 5
+    assert len(c.take_auftraege()) == 1 and c.remote_open == 5               # unterwegs zählt bis zum nächsten Abruf mit
+    assert call(c, out, OK)["isError"] is True
+    c.set_remote_open(2)
+    assert "isError" not in call(c, out, OK)
+    c.set_remote_open(99)
+    assert c.remote_open == 5 and call(c, out, OK)["isError"] is True
+
+
+def test_proposal_during_kill_is_refused_and_never_appears_after_resume(tmp_path):
+    out = io.StringIO()
+    c = ch.Channel(out, log=lambda s: None, root=tmp_path)
+    c.ready.set()
+    killswitch.trigger(tmp_path)
+    r = call(c, out, OK)
+    assert r["isError"] is True and r["content"][0]["text"] == "Vorschlag abgelehnt (kill). Bitte nicht erneut versuchen, kurz sagen."
+    c._auftraege.append({"id": "a1b2c3d4e5f6", **OK})                         # knapp vor dem Notaus abgelegt
+    stop = threading.Event()
+    t = threading.Thread(target=ch.watch_kill, args=(c, tmp_path, stop, 0.02), daemon=True)
+    t.start()
+    try:
+        time.sleep(0.15)
+        c._auftraege.append({"id": "b1b2c3d4e5f6", **OK})                     # noch ein Takt später: wird ebenfalls verworfen
+        time.sleep(0.15)
+        killswitch.clear(tmp_path)
+        time.sleep(0.1)
+        assert c.take_auftraege() == []
+    finally:
+        stop.set()
+        t.join(2)
+    assert "isError" not in call(c, out, OK)                                  # nach dem Aufheben geht es wieder
+
+
+def test_reply_accepts_only_a_small_number_for_offen(live):
+    c, out, root, port = live
+    assert get(port, "/reply?offen=3")[0] == 200 and c.remote_open == 3
+    for bad in ("x", "-1", "100", "3.5", "%C2%B2"):
+        assert get(port, f"/reply?offen={bad}")[0] == 400
+    assert get(port, "/reply")[0] == 200 and c.remote_open == 0                # fehlt: nichts offen
 
 
 def test_rejection_gives_claude_only_a_fixed_code():
@@ -170,7 +227,32 @@ def test_bridge_drops_manipulated_or_broken_proposals(tmp_path):
     assert b.fetch() == ("ok", [])
     reply["auftraege"] = [{**good, "id": f"c{i:07d}aaaa"} for i in range(9)]
     b.fetch()
-    assert len(b.auftraege.open_ids()) == a.MAX_OFFEN                         # höchstens 5 offen, ältere fallen weg
+    assert b.auftraege.open_ids() == ["a1b2c3d4e5f6", "b1b2c3d4e5f6", "c0000000aaaa", "c0000001aaaa", "c0000002aaaa"]
+    assert b.auftraege.refused == 2                                           # höchstens 5 offen, ältere werden nie verdrängt
+
+
+def test_bridge_reports_open_proposals_to_the_channel_and_clears_them_on_kill(tmp_path):
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "channel.json").write_text(json.dumps({"port": 5000, "token": TOKEN}), encoding="utf-8")
+    urls = []
+
+    def fake(method, url, payload=None, timeout=None, headers=None):
+        urls.append(url)
+        return {"texts": []}
+    b = br.Bridge(tmp_path, request=fake)
+    b.fetch()
+    b.auftraege.put({"id": "a1b2c3d4e5f6", **OK})
+    b.auftraege.put({"id": "b1b2c3d4e5f6", **OK})
+    b.fetch(wait=1)
+    assert urls == ["http://127.0.0.1:5000/reply?wait=0", "http://127.0.0.1:5000/reply?wait=1&offen=2"]
+    b.auftraege.accept("a1b2c3d4e5f6")
+    killswitch.KillSwitch(tmp_path, [b.on_kill]).fire()                       # Kill-Weg des Sprachprozesses
+    assert b.auftraege.open_ids() == [] and b.auftraege.angenommen("a1b2c3d4e5f6") is not None
+
+
+def test_talk_process_wires_the_bridge_into_the_kill_switch():
+    src = open(__import__("kushim.cli", fromlist=["x"]).__file__, encoding="utf-8").read()
+    assert "kill.actions.append(_werk_bridge.on_kill)" in src
 
 
 def test_allowed_tools_are_exactly_the_three_kushim_tools():
@@ -210,26 +292,35 @@ class FakeBridge:
 
 
 def test_new_proposal_is_announced_once_with_the_chime_and_the_round_goes_on():
-    b = FakeBridge(replies=[("ok", []), ("ok", ["Ich habe einen Entwicklungsauftrag vorgeschlagen, bitte im Fenster annehmen."])])
+    b = FakeBridge(replies=[("ok", []), ("ok", ["Ich habe einen Entwicklungsauftrag vorgeschlagen. Bitte im Fenster ansehen und entscheiden."])])
     b.on_fetch = lambda: b.auftraege.put({"id": "a1b2c3d4e5f6", **OK})
     out = list(cc.ClaudeChat(b, TaskRegistry())([{"role": "user", "content": "Bau mir das"}]))
     note = earcon.mark("Neuer Entwicklungsauftrag im Fenster. Bitte dort ansehen.")
     assert out[0] == note and out[0].startswith(earcon.MARK)
-    assert out[1] == "Ich habe einen Entwicklungsauftrag vorgeschlagen, bitte im Fenster annehmen."
+    assert out[1] == "Ich habe einen Entwicklungsauftrag vorgeschlagen. Bitte im Fenster ansehen und entscheiden."
     assert out.count(note) == 1 and cc.AUFTRAG_NOTE == "Neuer Entwicklungsauftrag im Fenster. Bitte dort ansehen."
 
 
-def test_announcement_in_idle_says_it_once_for_several_new_proposals():
+def test_announcement_in_idle_says_it_once_for_several_new_proposals_and_at_most_once_a_minute():
     b = FakeBridge()
-    chat = cc.ClaudeChat(b, TaskRegistry(), clock=lambda: 100.0)
+    now = [100.0]
+    chat = cc.ClaudeChat(b, TaskRegistry(), clock=lambda: now[0])
     b.auftraege.put({"id": "a1b2c3d4e5f6", **OK})
     b.auftraege.put({"id": "b1b2c3d4e5f6", **OK})
     assert chat.announcement() == [earcon.mark(cc.AUFTRAG_NOTE)]
     chat._next_announce = 0.0
     assert chat.announcement() is None                                        # schon angesagt
-    b.auftraege.put({"id": "c1b2c3d4e5f6", **OK})
+    assert cc.AUFTRAG_NOTE_EVERY == 60.0
+    now[0] = 159.0
+    b.auftraege.put({"id": "c1b2c3d4e5f6", **OK})                             # innerhalb von 60 s: ohne Ton, nur in der Karte
     chat._next_announce = 0.0
-    assert chat.announcement() == [earcon.mark(cc.AUFTRAG_NOTE)]
+    assert chat.announcement() is None
+    now[0] = 161.0
+    chat._next_announce = 0.0
+    assert chat.announcement() is None                                        # der stille bleibt still, auch später
+    b.auftraege.put({"id": "d1b2c3d4e5f6", **OK})
+    chat._next_announce = 0.0
+    assert chat.announcement() == [earcon.mark(cc.AUFTRAG_NOTE)]              # nach 60 s wieder eine Ansage
 
 
 def test_chat_without_a_proposal_store_still_works():
