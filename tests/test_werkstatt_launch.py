@@ -468,3 +468,128 @@ def test_cli_kill_ruft_den_werkstatt_notaus(monkeypatch, tmp_path):
     monkeypatch.setattr(killswitch, "trigger", lambda r: gesehen.append("trigger"))
     assert cli.main(["kill"]) == 0
     assert gesehen[0] == "trigger" and len(gesehen) == 2
+
+
+# --- Notaus-Lücke: Fenster aus pid.json beenden, wenn der startende Prozess weg ist (2026-11-25) ------------------------
+
+START_ZEIT = 134_000_000_000_000_000
+
+
+class Prozesse:
+    """Fake für `prozess_info`: pid -> (Name, Startzeit) oder None; zählt die Abfragen."""
+
+    def __init__(self, **tabelle):
+        self.tabelle = {4242: ("cmd.exe", START_ZEIT), **{int(k[1:]): v for k, v in tabelle.items()}}
+        self.fragen = []
+
+    def __call__(self, pid):
+        self.fragen.append(pid)
+        return self.tabelle.get(pid)
+
+
+def test_start_legt_pid_json_mit_name_und_startzeit_an(root):
+    welt = Welt(root)
+    starte(root, welt, info=Prozesse())
+    daten = json.loads(launch.pid_pfad(root, WID).read_text(encoding="utf-8"))
+    assert daten == {"version": 1, "pid": 4242, "name": "cmd.exe", "start": START_ZEIT}
+    assert launch.lies_pid(root, WID) == daten
+
+
+@pytest.mark.parametrize("info", [lambda pid: None, lambda pid: ("python.exe", START_ZEIT), lambda pid: ("cmd.exe", 0),
+                                  lambda pid: 1 / 0])
+def test_keine_pid_json_ohne_passenden_fensterprozess(root, info):
+    welt = Welt(root)
+    lauf = starte(root, welt, info=info)                                # der Start selbst gelingt trotzdem
+    assert lauf.proc is welt.procs[0] and not launch.pid_pfad(root, WID).exists()
+
+
+def test_mit_ersatz_popen_ohne_info_keine_pid_json(root):
+    welt = Welt(root)
+    starte(root, welt)                                                  # Fake-Popen: nie echte Prozesse abfragen
+    assert not launch.pid_pfad(root, WID).exists()
+
+
+def test_notaus_aus_anderem_prozess_beendet_das_fenster_aus_pid_json(root):
+    welt = Welt(root)
+    starte(root, welt, info=Prozesse())
+    launch._LAEUFE.clear()                                              # der startende Prozess (samt Wächter) ist weg
+    getoetet, info = [], Prozesse()
+    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=getoetet.append, info=info) == 1
+    assert getoetet == [4242] and info.fragen == [4242]
+    assert not launch.pid_pfad(root, WID).exists()
+    assert status.lies(root, WID)["anzeige"] == "abgebrochen (Notaus)"
+    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=getoetet.append, info=info) == 0
+    assert getoetet == [4242]                                           # nie zweimal
+
+
+@pytest.mark.parametrize("jetzt", [
+    ("cmd.exe", START_ZEIT + 1),                                        # PID wiederverwendet: anderer Start
+    ("notepad.exe", START_ZEIT),                                        # anderer Prozess mit derselben PID
+    None,                                                               # Prozess schon beendet
+])
+def test_notaus_beendet_keine_fremden_prozesse(root, jetzt):
+    welt = Welt(root)
+    starte(root, welt, info=Prozesse())
+    launch._LAEUFE.clear()
+    getoetet = []
+    launch.notaus_alle(root, exe=EXE, run=welt.run, kill=getoetet.append, info=lambda pid: jetzt)
+    assert getoetet == [] and not launch.pid_pfad(root, WID).exists()
+    assert status.lies(root, WID)["anzeige"] == "abgebrochen (Notaus)"      # die Sitzung stoppt trotzdem
+
+
+@pytest.mark.parametrize("daten", [
+    {"version": 1, "pid": 4242, "name": "explorer.exe", "start": START_ZEIT},
+    {"version": 1, "pid": 4242, "name": "cmd.exe", "start": START_ZEIT, "extra": 1},
+    {"version": 1, "pid": True, "name": "cmd.exe", "start": START_ZEIT},
+    {"version": 1, "pid": 0, "name": "cmd.exe", "start": START_ZEIT},
+    {"version": 1, "pid": 4242, "name": "cmd.exe", "start": "1"},
+    {"version": 2, "pid": 4242, "name": "cmd.exe", "start": START_ZEIT},
+    "kaputt",
+])
+def test_manipulierte_pid_json_beendet_nichts(root, daten):
+    welt = Welt(root)
+    starte(root, welt)
+    launch._LAEUFE.clear()
+    launch.pid_pfad(root, WID).write_text(json.dumps(daten), encoding="utf-8")
+    getoetet, info = [], Prozesse(p4242=("explorer.exe", START_ZEIT))
+    launch.notaus_alle(root, exe=EXE, run=welt.run, kill=getoetet.append, info=info)
+    assert getoetet == [] and info.fragen == []
+
+
+def test_offenes_fenster_nach_dem_merge_schliesst_der_notaus_auch(root):
+    welt = Welt(root)
+    starte(root, welt, info=Prozesse())
+    status.setze(root, WID, "gemergt", 10, 0, notaus=False)
+    launch._LAEUFE.clear()
+    getoetet = []
+    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=getoetet.append, info=Prozesse()) == 1
+    assert getoetet == [4242] and status.lies(root, WID)["phase"] == "gemergt"     # Stand bleibt „gemergt“
+    assert [a for a, kw in welt.runs if a[:2] == [str(EXE), "stop"]] == []           # beendete Sitzung nicht noch einmal
+
+
+def test_abbrechen_aus_anderem_prozess_beendet_das_fenster_aus_pid_json(root):
+    welt = Welt(root)
+    starte(root, welt, info=Prozesse())
+    launch._LAEUFE.clear()
+    getoetet = []
+    assert launch.abbrechen(root, WID, exe=EXE, run=welt.run, kill=getoetet.append, info=Prozesse())
+    assert getoetet == [4242] and status.lies(root, WID)["grund"] == "nutzer"
+
+
+def test_notaus_alle_wirft_nie(root):
+    welt = Welt(root)
+    starte(root, welt, info=Prozesse())
+    launch._LAEUFE.clear()
+
+    def kaputt(pid):
+        raise OSError("weg")
+    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=kaputt, info=kaputt) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="nur Windows")
+def test_prozess_info_liest_nur_und_kennt_den_eigenen_prozess():
+    name, start = launch.prozess_info(os.getpid())
+    assert name.endswith(".exe") and start > 0
+    assert launch.prozess_info(os.getpid()) == (name, start)               # gleiche Startzeit bei jeder Abfrage
+    for falsch in (0, -1, True, 2 ** 40, "4242"):
+        assert launch.prozess_info(falsch) is None

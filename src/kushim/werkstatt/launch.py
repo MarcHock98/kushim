@@ -15,6 +15,9 @@ Ablauf von `start(root, id, angenommen=...)` (nur nach einem Klick „Annehmen�
    steht nie in der Befehlszeile. Umgebung `claude_env()` (ohne Telemetrie, ohne fremde Schlüssel) plus npm offline.
 5. Ein Notaus-Wächter (Thread) beendet das Fenster samt Kindern (`kill_tree`, Rückfall `proc.kill`) und die Claude-Sitzung
    (`claude stop`), sobald der Notaus aktiv ist oder der Nutzer abbricht. Danach Status „abgebrochen“, kein Neustart.
+6. PID, Name und Startzeit des Fensterprozesses stehen in `run/werkstatt/<id>/pid.json`. Endet der startende Prozess (und
+   mit ihm der Wächter), beendet `kushim kill` (`notaus_alle`) das Fenster trotzdem: nur wenn der Prozess mit dieser PID noch
+   genau so heißt (`cmd.exe`) und genau dann gestartet wurde (Schutz gegen wiederverwendete PIDs, nur eigene Prozesse).
 
 Die Werkstatt merged selbst, im Fenster, nach dem Freigabedialog von Claude Code. Dieses Modul merged nie.
 """
@@ -52,6 +55,10 @@ MAX_AUFTRAG_BYTES = 64 * 1024
 GIT_TIMEOUT_S = 60
 WAECHTER_TAKT_S = 1.0
 HASH = re.compile(r"[0-9a-f]{64}")
+PID_DATEI = "pid.json"
+PID_FELDER = frozenset({"version", "pid", "name", "start"})
+FENSTER_NAMEN = frozenset({"cmd.exe"})      # nur diese Prozesse beendet der Notaus über pid.json (das Fenster aus `sichtbar`)
+MAX_PID = 2 ** 32 - 1
 # Zeichen, die `cmd.exe /k` deuten würde, oder die eine Regel in `--disallowedTools` zerlegen: dann kein Start.
 _CMD_ZEICHEN = re.compile(r'[&|<>^%!"\r\n]')
 _REGEL_PFAD = re.compile(r"[A-Za-z0-9._/\-]+")
@@ -130,6 +137,10 @@ def sitzung_pfad(root: Path, wid: str) -> Path:
 
 def abbruch_pfad(root: Path, wid: str) -> Path:
     return wstatus.ordner(root, pruefe_id(wid)) / "abbrechen"
+
+
+def pid_pfad(root: Path, wid: str) -> Path:
+    return wstatus.ordner(root, pruefe_id(wid)) / PID_DATEI
 
 
 def posix_absolut(pfad: Path) -> str:
@@ -328,6 +339,106 @@ def pruefe_settings(root: Path) -> Path:
     return pfad
 
 
+# --- Fensterprozess (pid.json) -----------------------------------------------------------------------------------------
+
+def prozess_info(pid: int) -> tuple[str, int] | None:
+    """(Dateiname des Programms in Kleinschreibung, Startzeit als FILETIME-Zahl) eines laufenden Prozesses, sonst None.
+    Nur Windows (OpenProcess mit Leserecht, QueryFullProcessImageNameW, GetProcessTimes); liest nur, ändert nichts."""
+    if os.name != "nt" or isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= MAX_PID:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            code = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(wintypes.HANDLE(handle), ctypes.byref(code)) or code.value != 259:   # STILL_ACTIVE
+                return None
+            puffer = ctypes.create_unicode_buffer(1024)
+            groesse = wintypes.DWORD(len(puffer))
+            if not k32.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, puffer, ctypes.byref(groesse)):
+                return None
+            zeiten = [wintypes.FILETIME() for _ in range(4)]
+            if not k32.GetProcessTimes(wintypes.HANDLE(handle), *(ctypes.byref(z) for z in zeiten)):
+                return None
+            start = (zeiten[0].dwHighDateTime << 32) | zeiten[0].dwLowDateTime
+        finally:
+            k32.CloseHandle(handle)
+    except (OSError, AttributeError, ValueError):
+        return None
+    name = puffer.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    return (name, start) if name and start > 0 else None
+
+
+def schreibe_pid(root: Path, wid: str, pid: int, info: Callable[[int], tuple[str, int] | None]) -> bool:
+    """`run/werkstatt/<id>/pid.json` = {version, pid, name, start} für den eben gestarteten Fensterprozess. Nur wenn er
+    läuft und `FENSTER_NAMEN` heißt; sonst keine Datei (dann beendet nur der Wächter das Fenster). Wirft nie."""
+    try:
+        werte = info(pid)
+        if not werte or werte[0] not in FENSTER_NAMEN or isinstance(werte[1], bool) or not isinstance(werte[1], int) \
+                or werte[1] <= 0:
+            return False
+        ziel = pid_pfad(root, wid)
+        tmp = ziel.with_name(PID_DATEI + ".tmp")
+        tmp.write_text(json.dumps({"version": 1, "pid": int(pid), "name": werte[0], "start": werte[1]}), encoding="utf-8")
+        os.replace(tmp, ziel)
+        return True
+    except Exception:                                    # noqa: BLE001 (ohne Datei bleibt der Wächter)
+        return False
+
+
+def lies_pid(root: Path, wid: str) -> dict[str, Any] | None:
+    """Feste Form oder None (fremde Felder, falsche Typen, unbekannter Name)."""
+    try:
+        with open(pid_pfad(root, wid), "rb") as f:
+            raw = f.read(1025)
+        if len(raw) > 1024:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, wstatus.StatusFehler, StartFehler):
+        return None
+    if not isinstance(data, dict) or set(data) != PID_FELDER or data["version"] != 1 or isinstance(data["version"], bool):
+        return None
+    pid, name, start = data["pid"], data["name"], data["start"]
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= MAX_PID:
+        return None
+    if not isinstance(name, str) or name not in FENSTER_NAMEN:
+        return None
+    if isinstance(start, bool) or not isinstance(start, int) or start <= 0:
+        return None
+    return data
+
+
+def beende_fenster_aus_datei(root: Path, wid: str, info: Callable[[int], tuple[str, int] | None] = prozess_info,
+                             kill: Callable[[int], None] = kill_tree) -> bool:
+    """Beendet den Fensterprozess aus `pid.json` samt Kindern, aber nur, wenn die PID noch zu genau diesem Prozess gehört
+    (gleicher Name, gleiche Startzeit). Die Datei wird danach entfernt. True, wenn beendet wurde. Wirft nie."""
+    try:
+        daten = lies_pid(root, wid)
+        if daten is None:
+            return False
+        try:
+            jetzt = info(daten["pid"])
+        except Exception:                                # noqa: BLE001
+            jetzt = None
+        eigen = bool(jetzt) and jetzt[0] == daten["name"] and jetzt[1] == daten["start"]
+        if eigen:
+            try:
+                kill(daten["pid"])
+            except Exception:                            # noqa: BLE001
+                pass
+        pid_pfad(root, wid).unlink(missing_ok=True)      # beendet, schon weg oder PID wiederverwendet: nie wieder anfassen
+        return eigen
+    except Exception:                                    # noqa: BLE001
+        return False
+
+
 # --- Start, Wächter, Abbrechen ----------------------------------------------------------------------------------------
 
 def _notaus(root: Path) -> bool:
@@ -343,16 +454,21 @@ def laeuft(wid: str) -> bool:
 
 def start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None, *, exe: Path | None = None,
           popen: Callable[..., Any] = subprocess.Popen, run: Callable[..., Any] = subprocess.run, pruefer: Any = None,
-          git: str | None = None, waechter: bool = True, notaus: Callable[[Path], bool] = _notaus) -> Lauf:
-    """Startet das Werkstatt-Fenster für einen angenommenen Auftrag. StartFehler mit festem Code, wenn nicht."""
+          git: str | None = None, waechter: bool = True, notaus: Callable[[Path], bool] = _notaus,
+          info: Callable[[int], tuple[str, int] | None] | None = None) -> Lauf:
+    """Startet das Werkstatt-Fenster für einen angenommenen Auftrag. StartFehler mit festem Code, wenn nicht.
+    `info`: liest Name und Startzeit des Fensterprozesses für `pid.json`. Ohne Angabe nur beim echten `subprocess.Popen`
+    (`prozess_info`); mit einem Ersatz-Popen ohne `info` entsteht keine pid.json."""
+    if info is None and popen is subprocess.Popen:
+        info = prozess_info
     with _START_LOCK:
         return _start(root, wid, angenommen, exe=exe, popen=popen, run=run, pruefer=pruefer, git=git, waechter=waechter,
-                      notaus=notaus)
+                      notaus=notaus, info=info)
 
 
 def _start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None, *, exe: Path | None,
            popen: Callable[..., Any], run: Callable[..., Any], pruefer: Any, git: str | None, waechter: bool,
-           notaus: Callable[[Path], bool]) -> Lauf:
+           notaus: Callable[[Path], bool], info: Callable[[int], tuple[str, int] | None] | None = None) -> Lauf:
     root = Path(root).resolve()
     wid = pruefe_id(wid)
     if notaus(root):
@@ -376,6 +492,7 @@ def _start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None,
     schreibe_auftrag_kopie(ziel, auftrag)
     schreibe_mcp_leer(root, wid)
     abbruch_pfad(root, wid).unlink(missing_ok=True)
+    pid_pfad(root, wid).unlink(missing_ok=True)
     sitzung_pfad(root, wid).write_text(sitzung, encoding="utf-8")
     wstatus.lege_an(root, wid)
     if notaus(root):                                         # Notaus während der Vorbereitung: nichts mehr starten
@@ -390,6 +507,8 @@ def _start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None,
         except wstatus.StatusFehler:
             pass
         raise StartFehler("fenster") from None
+    if info is not None:
+        schreibe_pid(root, wid, getattr(proc, "pid", 0), info)   # für `kushim kill` aus einem anderen Prozess
     lauf = Lauf(wid, proc, sitzung, root, ziel)
     with _LOCK:
         _LAEUFE[wid] = lauf
@@ -478,9 +597,10 @@ def bewache(lauf: Lauf, exe: Path | None = None, run: Callable[..., Any] = subpr
 
 
 def abbrechen(root: Path, wid: str, exe: Path | None = None, run: Callable[..., Any] = subprocess.run,
-              kill: Callable[[int], None] = kill_tree) -> bool:
+              kill: Callable[[int], None] = kill_tree, info: Callable[[int], tuple[str, int] | None] = prozess_info) -> bool:
     """Bricht eine Werkstatt ab (immer erlaubt: Anhalten ist sicher). Läuft sie in diesem Prozess, sofort; sonst über die
-    Abbruch-Marke (der Wächter des startenden Prozesses beendet das Fenster) und `claude stop`. True, wenn es eine gab."""
+    Abbruch-Marke (der Wächter des startenden Prozesses beendet das Fenster), `claude stop` und das Fenster aus `pid.json`
+    (falls der startende Prozess schon beendet ist). True, wenn es eine gab."""
     root = Path(root).resolve()
     wid = pruefe_id(wid)
     with _LOCK:
@@ -501,15 +621,17 @@ def abbrechen(root: Path, wid: str, exe: Path | None = None, run: Callable[..., 
     except OSError:
         sitzung = ""
     _claude_stop(exe, sitzung, run)
+    beende_fenster_aus_datei(root, wid, info, kill)
     _setze_abgebrochen(root, wid, "nutzer")
     return True
 
 
 def notaus_alle(root: Path, exe: Path | None = None, run: Callable[..., Any] = subprocess.run,
-                kill: Callable[[int], None] = kill_tree) -> int:
+                kill: Callable[[int], None] = kill_tree, info: Callable[[int], tuple[str, int] | None] = prozess_info) -> int:
     """Für `kushim kill` (anderer Prozess als der startende): jede bekannte, nicht beendete Werkstatt per `claude stop`
-    beenden und als „abgebrochen (Notaus)“ markieren. Läuft der startende Prozess noch, beendet sein Wächter das Fenster
-    ohnehin. Gibt die Zahl der betroffenen Werkstätten zurück. Wirft nie."""
+    beenden und als „abgebrochen (Notaus)“ markieren. Dazu jedes Fenster aus `pid.json` samt Kindern beenden (`kill_tree`),
+    aber nur nach Prüfung von Prozessname und Startzeit (nur eigene Prozesse): so schließt es auch, wenn der startende
+    Prozess (und mit ihm sein Wächter) schon beendet ist. Gibt die Zahl der betroffenen Werkstätten zurück. Wirft nie."""
     root = Path(root).resolve()
     with _LOCK:
         hier = [lauf for lauf in _LAEUFE.values() if not lauf.beendet.is_set()]
@@ -519,25 +641,36 @@ def notaus_alle(root: Path, exe: Path | None = None, run: Callable[..., Any] = s
             exe = find_claude()
     except Exception:                                    # noqa: BLE001
         exe = None
-    zahl = 0
+    betroffen: set[str] = set()
     for lauf in hier:
-        beende(lauf, "notaus", exe, run, kill)
-        zahl += 1
+        try:
+            beende(lauf, "notaus", exe, run, kill)
+        except Exception:                                # noqa: BLE001 (die anderen trotzdem beenden)
+            pass
+        betroffen.add(lauf.id)
+    hier_ids = {lauf.id for lauf in hier}
     try:
         ordner = sorted((root / wstatus.DIR).iterdir())
     except OSError:
         ordner = []
     for o in ordner:
-        if not o.is_dir() or not wstatus.ID.fullmatch(o.name) or o.name in {lauf.id for lauf in hier}:
-            continue
-        stand = wstatus.lies(root, o.name)
-        if stand is None or stand["phase"] in wstatus.ENDPHASEN:
-            continue
         try:
-            sitzung = sitzung_pfad(root, o.name).read_text(encoding="utf-8").strip()
-        except OSError:
-            sitzung = ""
-        _claude_stop(exe, sitzung, run)
-        _setze_abgebrochen(root, o.name, "notaus")
-        zahl += 1
-    return zahl
+            if not o.is_dir() or not wstatus.ID.fullmatch(o.name):
+                continue
+            if beende_fenster_aus_datei(root, o.name, info, kill):      # auch nach einer Endphase: cmd /k bleibt offen
+                betroffen.add(o.name)
+            if o.name in hier_ids:
+                continue
+            stand = wstatus.lies(root, o.name)
+            if stand is None or stand["phase"] in wstatus.ENDPHASEN:
+                continue
+            try:
+                sitzung = sitzung_pfad(root, o.name).read_text(encoding="utf-8").strip()
+            except OSError:
+                sitzung = ""
+            _claude_stop(exe, sitzung, run)
+            _setze_abgebrochen(root, o.name, "notaus")
+            betroffen.add(o.name)
+        except Exception:                                # noqa: BLE001 (eine kaputte Werkstatt hält den Notaus nicht auf)
+            continue
+    return len(betroffen)
