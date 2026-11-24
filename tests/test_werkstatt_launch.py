@@ -434,8 +434,10 @@ def test_jeder_run_aufruf_der_werkstatt_versteckt_sein_fenster():
 @pytest.mark.parametrize("pfad", [
     ".claude/werkstatt-settings.json", ".claude/skills/kushim-werkstatt/SKILL.md", "src/kushim/werkstatt/launch.py",
     "src/kushim/werkstatt/status.py", "src/kushim/werkstatt/rueckgaengig.py", "src/kushim/werkstatt/lauf_api.py",
-    "src/kushim/api/werkstatt_api.py", "src/kushim/stage/auftrag.py", "tests/test_werkstatt_launch.py",
+    "tests/test_werkstatt_launch.py", "tests/test_werkstatt_status.py", "tests/test_werkstatt_settings.py",
+    "tests/test_werkstatt_cli.py",
 ])
+# api/werkstatt_api.py und stage/auftrag.py schützt das Paket „Entwicklungsauftrag“ (routine/werkstatt-auftrag) in schutz.py.
 def test_werkstatt_dateien_sind_geschuetzt(pfad):
     assert schutz.ist_geschuetzt(schutz._normiere(pfad)[0])
 

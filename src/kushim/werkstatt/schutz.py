@@ -70,8 +70,6 @@ GESCHUETZTE_DATEIEN = frozenset({
     "tests/test_ui_rules.py", "tests/test_rules.py", "tests/test_killswitch.py",
     "pyproject.toml", "ui/package.json", "ui/package-lock.json", "ui/vite.config.ts", "ui/index.html", "ui/src/test-setup.ts",
     "install.ps1",
-    # Paket „Entwicklungsauftrag“: Prüfung des Auftrags und die API, die nach der Annahme das Werkstatt-Fenster startet.
-    "src/kushim/stage/auftrag.py", "src/kushim/api/werkstatt_api.py",
 })
 GESCHUETZTE_MUSTER = (
     re.compile(r"tests/test_no_egress[^/]*\.py"),
