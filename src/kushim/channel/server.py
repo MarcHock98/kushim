@@ -4,7 +4,9 @@ Claude Code startet diesen Prozess selbst (`claude --dangerously-load-developmen
 Fähigkeit `claude/channel` an und schiebt Text, den kushim per `POST /message` schickt, als `notifications/claude/channel`
 in die laufende Sitzung. Antworten für die Stimme gibt Claude über das Werkzeug `sprich`; kushim holt sie per
 `GET /reply?wait=…` ab (kushim bleibt reiner Client, kein zweiter Port). Ansichten für das Fenster gibt Claude über das
-Werkzeug `zeige` (geprüft in stage/schema.py); sie kommen im selben Abruf als `views` mit. Format laut der in Claude Code 2.1.310 eingebauten Vorlage (ohne das npm-SDK: MCP über stdio ist
+Werkzeug `zeige` (geprüft in stage/schema.py); sie kommen im selben Abruf als `views` mit. Vorschläge für Entwicklungsaufträge
+gibt Claude über `entwickle` (geprüft in stage/auftrag.py, nur ein Vorschlag, angenommen wird per Klick im Fenster); sie kommen
+als `auftraege` mit. Format laut der in Claude Code 2.1.310 eingebauten Vorlage (ohne das npm-SDK: MCP über stdio ist
 zeilenweises JSON-RPC, die Standardbibliothek reicht).
 
 Sicherheit:
@@ -31,6 +33,7 @@ from typing import Any, Callable, TextIO
 from urllib.parse import parse_qs, urlsplit
 
 from ..safety import imitation, killswitch
+from ..stage import auftrag as stage_auftrag
 from ..stage import schema as stage_schema
 from ..safety import procs
 
@@ -102,9 +105,17 @@ INSTRUCTIONS = (
     "korrigiere sie nach dem Fehlercode höchstens zweimal, ohne darüber zu sprechen; klappt es dann nicht, sag es kurz. Für Moleküle, Atome und Orbitale zeige einen Baustein `teilchen` (art teilchen, form "
     "molekuel, atom oder orbital) nur mit Elementsymbolen, Lagen in Ångström, Indizes und Zahlen. "
     "Beim Atom sag dazu, dass das Schalenmodell vereinfacht und nicht maßstabsgetreu ist. Bei Wasserstoff zeige zuerst das "
-    "Orbital (die Wahrscheinlichkeitswolke, das realistischere Bild) und, falls nützlich, danach das Schalenmodell."
+    "Orbital (die Wahrscheinlichkeitswolke, das realistischere Bild) und, falls nützlich, danach das Schalenmodell. "
+    "Das Werkzeug `entwickle` legt nur einen Vorschlag für einen Entwicklungsauftrag ab (eine Funktion, die kushim noch nicht "
+    "kann, z. B. eine Simulation, die weder ein eingebautes Modell noch ein Rezept noch `sim_eigen` abdeckt). Benutze es nur auf "
+    "ausdrücklichen Wunsch des Nutzers, nie von dir aus. Danach sag kurz per `sprich`: \"Ich habe einen Entwicklungsauftrag "
+    "vorgeschlagen, bitte im Fenster annehmen.\" Der Nutzer nimmt ihn nur per Klick im kushim-Fenster an, nie per Stimme. "
+    "Behaupte nie, ein Auftrag sei angenommen, freigegeben oder gestartet, und frag nicht per Stimme nach einer Annahme. "
+    "Lehnt `entwickle` den Vorschlag ab, korrigiere ihn nach dem Fehlercode höchstens einmal (keine Links, keine Pfade außerhalb "
+    "von src/kushim, ui/src, tests und docs, keine geschützten Bereiche)."
 )
 MAX_VIEWS = 10                   # nicht abgeholte Ansichten (zeige); ältere fallen weg
+MAX_AUFTRAEGE = stage_auftrag.MAX_OFFEN     # nicht abgeholte Vorschläge (entwickle); ältere fallen weg
 CANCEL_TEXT = "Abbruch per Stimme: den laufenden Auftrag nicht fortsetzen und nichts Neues beginnen."
 KILL_TEXT = "NOTAUS vom Nutzer: sofort aufhören, keine Werkzeuge mehr benutzen, auf den Nutzer im Terminal warten."
 SPRICH_TOOL = {
@@ -191,6 +202,23 @@ ZEIGE_TOOL = {
             "items": {"type": "object", "required": ["typ"], "properties": {"typ": {"type": "string", "enum": list(stage_schema.BLOCKS)}}}},
     }},
 }
+ENTWICKLE_TOOL = {
+    "name": "entwickle",
+    "description": ("Legt nur einen VORSCHLAG für einen Entwicklungsauftrag an kushim ab; ausgeführt wird damit nichts. Der Nutzer "
+                    "sieht den genauen Text im kushim-Fenster und nimmt ihn dort per Klick an oder lehnt ihn ab, nie per Stimme. "
+                    "Gedacht für Funktionen, die kushim nicht kann (z. B. eine Simulation, die weder ein eingebautes Modell noch "
+                    "ein Rezept noch sim_eigen abdeckt). Nicht ohne ausdrücklichen Wunsch des Nutzers benutzen. Nur Text: keine "
+                    "Links, keine Pfade außerhalb von src/kushim, ui/src, tests und docs, keine geschützten Bereiche (Sicherheit, "
+                    f"Kanal, Werkstatt, Netz, Regel- und Notaus-Tests). Höchstens {stage_auftrag.MAX_OFFEN} offene Vorschläge."),
+    "inputSchema": {"type": "object", "required": ["titel", "ziel", "art", "abnahme"], "additionalProperties": False, "properties": {
+        "titel": {"type": "string", "maxLength": stage_auftrag.MAX_TITEL, "description": "Kurzer Titel"},
+        "ziel": {"type": "string", "maxLength": stage_auftrag.MAX_ZIEL, "description": "Was kushim danach können soll, in Worten"},
+        "art": {"type": "string", "enum": list(stage_auftrag.ARTEN)},
+        "abnahme": {"type": "array", "minItems": 1, "maxItems": stage_auftrag.MAX_PUNKTE,
+                    "items": {"type": "string", "maxLength": stage_auftrag.MAX_PUNKT},
+                    "description": "Woran der Nutzer erkennt, dass es fertig ist (prüfbare Punkte)"},
+    }},
+}
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _CODE = re.compile(r"```.*?```", re.S)
 _MARKS = re.compile(r"[`*_#>|]+|^\s*[-+]\s+|^\s*\d+\.\s+", re.M)
@@ -221,6 +249,7 @@ class Channel:
         self._perms: dict[str, dict[str, Any]] = {}      # offene Freigabe-Anfragen von Claude (C1), älteste zuerst
         self._fresh: deque[str] = deque()                 # davon noch nicht an kushim gegeben
         self._views: deque[dict[str, Any]] = deque(maxlen=MAX_VIEWS)   # geprüfte Ansichten (zeige), noch nicht abgeholt
+        self._auftraege: deque[dict[str, Any]] = deque(maxlen=MAX_AUFTRAEGE)   # geprüfte Vorschläge (entwickle), noch nicht abgeholt
 
     def say(self, text: str, interim: bool = False) -> None:
         with self._cond:
@@ -237,8 +266,9 @@ class Channel:
         war, steht danach in `last_final`."""
         with self._cond:
             self._expire()
-            if not self._replies and not self._fresh and not self._views and wait > 0:
-                self._cond.wait_for(lambda: bool(self._replies or self._fresh or self._views), timeout=min(wait, MAX_WAIT))
+            if not self._replies and not self._fresh and not self._views and not self._auftraege and wait > 0:
+                self._cond.wait_for(lambda: bool(self._replies or self._fresh or self._views or self._auftraege),
+                                    timeout=min(wait, MAX_WAIT))
                 self._expire()
             texts = list(self._replies)
             self._replies.clear()
@@ -310,11 +340,42 @@ class Channel:
             self._cond.notify_all()
         return {"content": [{"type": "text", "text": "Wird abgeräumt." if view["schliessen"] else "Wird gezeigt."}]}
 
+    def take_auftraege(self) -> list[dict[str, Any]]:
+        """Alle wartenden Vorschläge (älteste zuerst), danach ist die Liste leer."""
+        with self._cond:
+            items = list(self._auftraege)
+            self._auftraege.clear()
+            return items
+
+    def drop_auftraege(self) -> int:
+        """Notaus: nicht abgeholte Vorschläge verwerfen (fail-closed)."""
+        with self._cond:
+            n = len(self._auftraege)
+            self._auftraege.clear()
+            return n
+
+    def propose(self, raw: Any) -> dict[str, Any]:
+        """Werkzeug `entwickle`: prüfen, mit neuer id ablegen. Führt nichts aus; angenommen wird nur per Klick im Fenster.
+        Bei Fehlern nur ein fester Code (nie Text aus der Eingabe)."""
+        try:
+            body = stage_auftrag.validate(raw)
+        except stage_auftrag.AuftragError as e:
+            return {"content": [{"type": "text", "text": f"Vorschlag abgelehnt ({e.text}). Bitte Format prüfen."}], "isError": True}
+        entry = {"id": secrets.token_hex(6), **body}             # 12 Zeichen [0-9a-f], passt zu stage_auftrag.ID
+        with self._cond:
+            self._auftraege.append(entry)
+            self._cond.notify_all()
+        return {"content": [{"type": "text", "text": (
+            "Vorschlag abgelegt, noch NICHT angenommen. Der Nutzer entscheidet per Klick im kushim-Fenster. Sag ihm kurz per "
+            "sprich: Ich habe einen Entwicklungsauftrag vorgeschlagen, bitte im Fenster annehmen.")}]}
+
     def _call_tool(self, params: Any) -> dict[str, Any]:
         params = params if isinstance(params, dict) else {}
         args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         if params.get("name") == "zeige":
             return self.show(args)
+        if params.get("name") == "entwickle":
+            return self.propose(args)
         if params.get("name") != "sprich":
             return {"content": [{"type": "text", "text": "Unbekanntes Werkzeug."}], "isError": True}
         text = spoken_text(args.get("text")) if isinstance(args.get("text"), str) else ""
@@ -355,7 +416,7 @@ class Channel:
         elif method == "notifications/claude/channel/permission_request":
             self.permission_request(msg.get("params"))
         elif method == "tools/list":
-            self._send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [SPRICH_TOOL, ZEIGE_TOOL]}})
+            self._send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [SPRICH_TOOL, ZEIGE_TOOL, ENTWICKLE_TOOL]}})
         elif method == "tools/call":
             self._send({"jsonrpc": "2.0", "id": mid, "result": self._call_tool(msg.get("params"))})
         elif method == "ping":
@@ -426,9 +487,11 @@ def make_http(channel: Channel, root: Path, token: str, port: int = 0) -> Thread
                 return self._reply(423, {"error": "kill_switch"})
             texts, perms = channel.take_events(max(0.0, min(wait, MAX_WAIT)) if wait == wait else 0.0)     # NaN wird 0
             views = channel.take_views()
-            if (texts or perms or views) and killswitch.is_triggered(root):     # Notaus während des Wartens: nichts mehr weitergeben
+            auftraege = channel.take_auftraege()
+            if (texts or perms or views or auftraege) and killswitch.is_triggered(root):     # Notaus während des Wartens: nichts mehr weitergeben
                 return self._reply(423, {"error": "kill_switch"})
-            self._reply(200, {"texts": texts, "permissions": perms, "views": views, "final": bool(texts) and channel.last_final})
+            self._reply(200, {"texts": texts, "permissions": perms, "views": views, "auftraege": auftraege,
+                              "final": bool(texts) and channel.last_final})
 
         def do_POST(self) -> None:
             if not self._allowed():
@@ -473,6 +536,7 @@ def watch_kill(channel: Channel, root: Path, stop: threading.Event, interval: fl
         fired = killswitch.is_triggered(root)
         if fired and not told and channel.ready.is_set():
             channel.deny_all()                                  # offene Freigaben: ablehnen (fail-closed)
+            channel.drop_auftraege()                            # nicht abgeholte Vorschläge verwerfen
             channel.notify(KILL_TEXT, {"kind": "kill"})
             told = True
         elif not fired:

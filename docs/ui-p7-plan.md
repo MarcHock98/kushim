@@ -184,7 +184,12 @@ Prüfung, Manipulation, JSON-Grenze, Zufallstest, Channel und Bridge), `tests/te
 Federkette …). Claude schickt nur `{typ: "sim_eigen", rezept: "lorenz", parameter: {…}}`; das Schema setzt das Rezept ein und prüft es
 wie in Stufe 1. Vorteil: weniger Formeltext, geprüfte Gleichungen, kürzere Beschreibung von `zeige`.
 
-## 4. Stufe 2: Werkstatt (geplant)
+## 4. Stufe 2: Werkstatt (Punkte 1 und 2 gebaut am 2026-11-24, Rest geplant)
+
+Gebaut (Paket „Vorschlag und Annahme“, ohne Start eines Prozesses): `stage/auftrag.py` (Schema, strenge Prüfung, höchstens 5
+offen), Werkzeug `entwickle` im Channel (vorab erlaubt), zweite Prüfung in der Bridge, API `werkstatt.get`/`werkstatt.decide`
+(`api/werkstatt_api.py`, Hash, `confirm`, Notaus; Annehmen schreibt nur `run/werkstatt/<id>/auftrag.json`), Karte
+„Entwicklungsauftrag“ (`AuftragCard.tsx`) und die Ansage mit Signalton „Neuer Entwicklungsauftrag im Fenster. Bitte dort ansehen.“
 
 1. Werkzeug **`entwickle`** (`stage/auftrag.py`): nur ein Vorschlag mit Beschreibung, höchstens 5 offen.
 2. UI-Karte „Annehmen / Ablehnen“: Fokus auf Ablehnen, 700 ms Sperre nach jedem Wechsel, Hash des Auftrags, **nie per Stimme**.
