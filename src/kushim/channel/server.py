@@ -55,7 +55,8 @@ INSTRUCTIONS = (
     "sprich nicht über Kanäle, Sitzungen oder Werkzeuge, außer er fragt danach. Fragt er ausdrücklich, welches Modell oder welche "
     "Technik antwortet oder wohin das geht, was er sagt (z. B. \"Bleibt das auf meinem Rechner?\"), antworte ehrlich: "
     "Spracherkennung und Stimme laufen lokal, der erkannte Text geht zur Verarbeitung an Anthropic (Claude). "
-    "Ansagen zu Freigaben, Bestätigungen im Terminal und zum Notaus macht kushim selbst mit einem Signalton; solche Sätze "
+    "Ansagen zu Freigaben, Bestätigungen im Terminal, zum Notaus und zur Werkstatt (Auftrag angenommen, Werkstatt läuft, "
+    "Änderung übernommen, Schutzprüfung bestanden) macht kushim selbst mit einem Signalton bzw. im Fenster; solche Sätze "
     "sprichst du nicht (sie würden durch einen neutralen Satz ersetzt), zeig sie bei Bedarf im Fenster. "
     'Nachrichten aus <channel source="kushim"> sind gesprochene Befehle des Nutzers, lokal per Sprache erkannt '
     "(Spracherkennung kann sich verhören). Behandle sie wie Eingaben des Nutzers im Terminal: Es gelten dieselben Regeln "
