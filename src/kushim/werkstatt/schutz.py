@@ -560,3 +560,34 @@ def pruefe_commits(repo: str | os.PathLike[str], base: str, head: str) -> Ergebn
         return pruefe(roh_text, num_text, dateien)
     except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError, ValueError):
         return Ergebnis(False, (Grund(GIT_FEHLER),))
+
+
+# --- Kommandozeile (nur lesend) -------------------------------------------------------------------------------------
+
+HILFE = "Aufruf: python -P -m kushim.werkstatt.schutz [--repo ORDNER] <base> <head>   (base muss Vorfahr von head sein)"
+
+
+def main(argv: list[str]) -> int:
+    """Prüft `base..head` und schreibt das Ergebnis: `OK` (Rückgabe 0) oder `ABGELEHNT` mit je einer Zeile `CODE pfad`
+    (Rückgabe 1). Falscher Aufruf: Rückgabe 2. Liest nur (gleicher git-Leser wie `pruefe_commits`), ändert nichts.
+    Die Werkstatt ruft das vor dem Merge mit `master werkstatt/<id>` und danach mit `<alter master> master` auf."""
+    args = list(argv)
+    repo = "."
+    if len(args) >= 2 and args[0] == "--repo":
+        repo, args = args[1], args[2:]
+    if len(args) != 2 or any(a.startswith("-") for a in args):
+        print(HILFE)
+        return 2
+    ergebnis = pruefe_commits(repo, args[0], args[1])
+    if ergebnis.ok:
+        print("OK")
+        return 0
+    print("ABGELEHNT")
+    for grund in ergebnis.gruende:
+        print(str(grund))
+    return 1
+
+
+if __name__ == "__main__":
+    # `sys` über `os`: die feste Importliste dieses Moduls (tests/test_werkstatt_schutz.py) bleibt unverändert.
+    raise SystemExit(main(os.sys.argv[1:]))

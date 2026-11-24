@@ -209,3 +209,40 @@ nacktes `"Write"` (ohne Pfad) würde das Werkzeug ganz sperren; das ist nicht ge
    Merge-Commit mit Konfliktlösung könnte sonst geschützte Dateien ändern, die im Zweig unberührt waren).
 3. `base` muss Vorfahr von `head` sein (sonst `BASIS_KEIN_VORFAHR`); Namen wie `HEAD~1` oder `@{1}` lehnt der Leser ab, SHA oder
    Zweigname übergeben.
+
+## 6. Umsetzung (2026-11-24, Paket „Werkstatt-Fenster starten“)
+
+Die Regeln stehen **nicht** in `.claude/settings.json`, sondern nur für die Werkstatt in `.claude/werkstatt-settings.json`
+(Freigabe des Nutzers). `src/kushim/werkstatt/launch.py` startet Claude Code so (Liste, keine Shell; unter Windows in
+`cmd.exe /k title kushim-Werkstatt & ...`, Arbeitsordner der Worktree `.claude/worktrees/werkstatt-<id>`):
+
+```
+claude --strict-mcp-config --mcp-config <root>/run/werkstatt/<id>/mcp-leer.json
+       --disallowedTools WebFetch WebSearch Read(//c/<root>/run/**) ... Edit(//c/<root>/src/**) ...
+       --model opus --effort high --permission-mode default --setting-sources project
+       --settings <root>/.claude/werkstatt-settings.json --session-id <uuid> "/kushim-werkstatt <id>"
+```
+
+Ergebnis der Prüfung mit Claude Code 2.1.329 (nur `--help`/`--version`, lokal):
+- `--permission-mode`: die Hilfe nennt `acceptEdits, auto, bypassPermissions, manual, dontAsk, plan`; `default` wird ohne
+  Fehler angenommen (verborgener Wert), ein unbekannter Wert wird abgelehnt.
+- `--setting-sources user,project,local` gibt es: `project` lädt nur `.claude/settings.json` des Worktrees, nicht
+  `settings.local.json` (dort `PowerShell(pip *)` erlaubt) und nicht die Benutzer-Einstellungen. `--settings` gilt immer.
+- `--allowedTools`/`--disallowedTools` und `--mcp-config` sind mehrwertig (`<x...>`): der Prompt steht darum zuletzt, nach
+  der einwertigen Option `--session-id`.
+- **`/pfad` in einer `--settings`-Datei** gilt laut dem eingebauten Code (Wurzel der Quelle „flagSettings“ = Ordner der
+  Datei, Hilfetext „relative to the settings file root“) ab `.claude/`, nicht ab dem Arbeitsordner. Darum steht jede
+  `/`-Regel des Entwurfs zusätzlich ohne `/` in der Datei (`Edit(src/kushim/safety/**)` = ab dem Worktree). Für den
+  Hauptordner kommen absolute Sperren (`//c/...`, Windows-Pfade in POSIX-Form) über `--disallowedTools` dazu.
+- `npx` bleibt gesperrt (`Bash(npx *)` geht jeder Freigabe vor; npx würde fehlende Pakete ohne TTY sogar nachladen). Statt
+  `npx vitest run`/`npx tsc --noEmit` sind `npm test` und `npm run build` im Ordner `ui` freigegeben; npm läuft offline
+  (`npm_config_offline=true`, `npm_config_yes=false`).
+- Freigegeben (`allow`) sind nur: lesende git-Befehle (`status`, `diff`, `log`, `show`, auch `git -C ../../..` für den
+  Hauptordner), `git switch -c`/`add`/`commit`, pytest über `../../../.venv/Scripts/python -m pytest`, `npm test`,
+  `npm run build`, `cd ui` und die zwei festen kushim-Befehle `kushim.werkstatt.status` und `kushim.werkstatt.schutz`
+  (mit `PYTHONPATH=../../../src` und `python -P`: Code des Hauptordners, nie des Worktrees). Alles andere fragt (`default`).
+  Der Merge (`git -C ../../.. merge --no-ff werkstatt/<id>`) ist bewusst nicht freigegeben: er ist der Freigabedialog.
+
+Noch live zu prüfen (Wegwerf-Repo, `/permissions`): ob die relativen und absoluten Pfadregeln greifen, ob
+`Bash(git -C ...)` von `Bash(git -c *)` (Groß-/Kleinschreibung) erfasst wird, und ob `--permission-mode default` dasselbe
+ist wie `manual`.
