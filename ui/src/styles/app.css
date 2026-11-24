@@ -78,6 +78,14 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 .auftrag-art { color: var(--text); font-weight: 600; }
 .auftrag-status { margin: 0; flex: 1 1 auto; align-self: center; min-width: 0; color: var(--ok); font-size: var(--fs-sm); }
 .ap-hide { flex: none; }
+/* Werkstatt nach dem Annehmen: Stand (Phase, Zeit, Branch, Tests laut Werkstatt) und „Auftrag abbrechen“ (nicht der NOTAUS) */
+.lauf { display: grid; gap: var(--s-2); padding-top: var(--s-3); border-top: 1px solid var(--line); }
+.lauf-stand { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s-1) var(--s-3); margin: 0; font-size: var(--fs-sm); }
+.lauf-stand dt { color: var(--text-muted); }
+.lauf-stand dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.lauf-branch { font-family: var(--font-mono); }
+.lauf-fehler { margin: 0; padding: var(--s-2) var(--s-3); border: 1px solid var(--warn); border-radius: var(--r-md); color: var(--text); font-size: var(--fs-sm); }
+.lauf-stop { border-color: var(--warn); }
 .toast { min-height: var(--s-5); padding: 0; color: var(--text-muted); font-size: var(--fs-sm); }
 
 /* Verlauf: du in Bernstein, kushim im Cyan-Bogen, Einträge durch Haarlinien getrennt, der neueste hervorgehoben */

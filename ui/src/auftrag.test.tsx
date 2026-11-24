@@ -109,7 +109,7 @@ describe("Karte allein", () => {
     render(<AuftragCard auftrag={{ ...A, status: "angenommen" }} more={0} onDecide={onDecide} onHide={onHide} />);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent(`Status: ${ACCEPTED_TEXT}`);
-    expect(ACCEPTED_TEXT).toBe("angenommen, Werkstatt startet (kommt im nächsten Schritt)");
+    expect(ACCEPTED_TEXT).toBe("angenommen");                                        // Platzhalter entfernt (Werkstatt verdrahtet)
     expect(screen.queryByRole("button", { name: "Annehmen" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Ablehnen" })).toBeNull();
     fireEvent.keyDown(screen.getByRole("region"), { key: "Escape" });
