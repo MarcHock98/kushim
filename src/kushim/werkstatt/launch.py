@@ -344,16 +344,25 @@ def claude_argv(exe: Path, root: Path, wid: str, mcp: Path, sitzung: str, settin
             "--settings", str(settings or settings_lauf_pfad(root, wid)),
             "--session-id", sitzung,
             f"/{SKILL} {wid}"]
-    pruefe_argv(argv, root)
+    pruefe_argv(argv, root, wid)
     return argv
 
 
-def pruefe_argv(argv: list[str], root: Path) -> None:
+def pruefe_argv(argv: list[str], root: Path, wid: str) -> None:
     """Ohne `--disallowedTools` (mit allen Pflicht-Sperren und den absoluten Sperren des Hauptordners), ohne die feste
-    Werkzeugliste, ohne leere MCP-Konfiguration oder mit einer verbotenen Option: kein Start (StartFehler "argv")."""
+    Werkzeugliste, ohne leere MCP-Konfiguration, mit anderen Einstellungen, Freigabemodus oder Quellen, mit einer Option in
+    `--x=wert`-Form oder einer verbotenen Option: kein Start (StartFehler "argv")."""
     try:
         if argv.count("--disallowedTools") != 1 or argv.count("--tools") != 1:
             raise StartFehler("argv")
+        if any(a.startswith("--") and "=" in a for a in argv) or \
+                any(a.lower().startswith(("--allowedtools", "--allowed-tools")) for a in argv):
+            raise StartFehler("argv")
+        fest = {"--permission-mode": PERMISSION_MODE, "--setting-sources": SETTING_SOURCES,
+                "--settings": str(settings_lauf_pfad(root, wid)), "--mcp-config": str(mcp_pfad(root, wid))}
+        for option, wert in fest.items():
+            if argv.count(option) != 1 or argv[argv.index(option) + 1] != wert:
+                raise StartFehler("argv")
         a = argv.index("--disallowedTools") + 1
         b = a
         while b < len(argv) and not argv[b].startswith("--"):
@@ -458,6 +467,10 @@ def erzeuge_settings(root: Path, wid: str, worktree: Path | None = None) -> Path
             deny.append(r.replace("../../..", werte["ROOT"]))
     basis = posix_absolut(root)
     deny += [f"{w}(/{basis}/run/werkstatt/**)" for w in ("Edit", "Write")]   # Lauf-Einstellungen nie änderbar
+    # .claude in jeder Tiefe, aber nur INNERHALB des Worktrees (der Worktree liegt selbst unter .claude/worktrees/:
+    # eine Regel `**/.claude/**` mit unklarer Wurzel könnte jede Änderung dort sperren)
+    deny += [f"{w}(/{wt}/**/.claude/**)" for w in ("Edit", "Write")]
+    deny += home_sperren()
     deny = list(dict.fromkeys(deny))
     hooks = json.loads(_setze_ein(json.dumps(vorlage["hooks"]), {k: v.replace("\\", "/") for k, v in werte.items()}))
     daten = {**vorlage, "permissions": {**perm, "allow": allow, "deny": deny}, "hooks": hooks}
@@ -470,6 +483,26 @@ def erzeuge_settings(root: Path, wid: str, worktree: Path | None = None) -> Path
     os.replace(tmp, ziel)
     os.chmod(ziel, stat.S_IREAD)                         # schreibgeschützt
     return ziel
+
+
+HOME_DATEIEN = (".gitconfig", ".config/git/**", ".bashrc", ".bash_profile", ".profile", "Documents/WindowsPowerShell/**",
+                "Documents/PowerShell/**", ".npmrc", ".claude/**")
+HOME_LESEN = (".npmrc", ".claude/**", ".gitconfig")
+
+
+def home_sperren(home: Path | None = None) -> list[str]:
+    """Konfiguration im Benutzerordner (git, Shell, PowerShell-Profile, npm, Claude Code): nie ändern (`~/` und absolut
+    mit dem echten Pfad dieses Starts); Zugangsdaten (npm, Claude, git) auch nicht lesen."""
+    try:
+        basis = posix_absolut(Path(home) if home is not None else Path.home())
+    except (OSError, RuntimeError):
+        basis = ""
+    regeln: list[str] = []
+    for p in HOME_DATEIEN:
+        regeln += [f"Edit(~/{p})", f"Write(~/{p})"] + ([f"Edit(/{basis}/{p})", f"Write(/{basis}/{p})"] if basis else [])
+    for p in HOME_LESEN:
+        regeln += [f"Read(~/{p})"] + ([f"Read(/{basis}/{p})"] if basis else [])
+    return regeln
 
 
 def befehle(root: Path, wid: str) -> dict[str, Any]:
@@ -488,6 +521,8 @@ def befehle(root: Path, wid: str) -> dict[str, Any]:
         "tests_python": f"{f['PY']} -m pytest -q",
         "tests_python_auswahl": f"{f['PY']} -m pytest -q tests/<datei>.py",
         "tests_ui": ["cd ui", "npm test", "npm run build", "cd .."],
+        "tests_ui_werkzeug": ("Nur im PowerShell-Werkzeug: dort bleibt `cd ui` für die folgenden Befehle erhalten; das "
+                              "Bash-Werkzeug setzt den Ordner nach jedem Befehl zurück."),
         "git_im_worktree": ["git status", "git diff --stat", "git diff --cached", "git log --oneline -20",
                             "git add <relative Pfade>", 'git commit -m "<Nachricht>"', "git restore --staged <Pfad>"],
         "haupt_status": f"git -C {f['ROOT']} status",

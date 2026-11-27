@@ -44,6 +44,13 @@ MAX_ALTER_S = 24 * 3600            # älter: kein Stand mehr (eine Werkstatt dau
 ZUKUNFT_S = 60                     # Uhren dürfen leicht abweichen, mehr nicht
 MAX_TESTS = 10 ** 6
 ID = re.compile(r"[a-z0-9]{8,16}")
+NOTAUS_MARKE = Path("run") / "KILL"          # wie safety/killswitch.MARKER; nur Standardbibliothek (Nachprüfung H1)
+
+
+def _geschwister(name: str) -> Any:
+    """Ein Modul aus src/kushim/werkstatt/ (im Paket oder, als Skript per Pfad geladen, als Nachbardatei)."""
+    import importlib
+    return importlib.import_module(f"{__package__}.{name}" if __package__ else name)
 
 
 class StatusFehler(ValueError):
@@ -153,8 +160,7 @@ def setze(root: Path, wid: str, phase: str, bestanden: int | None = None, fehlge
         if n is not None and not _anzahl(n):
             raise StatusFehler("bad_tests")
     if notaus is None:
-        from ..safety import killswitch
-        notaus = killswitch.is_triggered(Path(root))
+        notaus = (Path(root) / NOTAUS_MARKE).exists()
     if notaus and phase != "abgebrochen":
         raise StatusFehler("notaus")
     alt = _roh(root, wid, now)
@@ -209,7 +215,7 @@ def merge_geprueft(root: Path, wid: str) -> bool:
     daten = lies_merge(root, wid)
     if daten is None:
         return False
-    from . import schutz
+    schutz = _geschwister("schutz")
     programm = schutz._git_programm()
     if programm is None:
         return False

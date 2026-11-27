@@ -284,3 +284,20 @@ PowerShell wird blockiert.
 - Vor dem Start: `PY` und `HOOK` müssen da sein, der Hook-Selbsttest (harmlos = 0, verboten = 2) muss bestehen.
 - `werkstatt_env` ohne `CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_*SESSION*`, `ANTHROPIC_*`; nur `CLAUDE_CODE_OAUTH_TOKEN`
   (Anmeldung, wie `claude_cli.base.clean_env`) und die zwei Schalter aus `channel/launch.claude_env` bleiben.
+
+## 9. Nachprüfung 3 (2026-11-27)
+
+- `hook.py`, `schutz.py`, `befehl.py` und `status.py` laden nur die Standardbibliothek und ihre Nachbardateien; per Pfad
+  gestartet läuft weder `kushim/__init__.py` noch `procflags.py`. Neu geschützt: `src/kushim/__init__.py`, `procflags.py`,
+  `cli.py`, `appstart.py`, Python-Dateien im Wurzelordner und direkt unter `src/` (außer `src/kushim/**`) sowie Namen in
+  `tests/`, die Module verdecken (`tests/pytest.py`, `tests/_pytest/`, Standardbibliothek).
+- `Edit`/`Write` auf `**/.claude/**` nur absolut innerhalb des Worktrees (`//…/werkstatt-<id>/**/.claude/**`): eine Regel
+  mit unklarer Wurzel könnte den ganzen Worktree (liegt unter `.claude/worktrees/`) sperren.
+- Hook: `Skill` nur `kushim-werkstatt`; `-m`-Texte nur `[A-Za-z0-9 ._:/-]`, höchstens ein Paar Anführungszeichen, unter
+  PowerShell kein `,`; Merge nur auf sauberem `master` im Hauptordner; alle git-Aufrufe der Merge-Prüfung zusammen
+  höchstens 90 s; jeder Import- oder sonstige Fehler ergibt 2.
+- `pruefe_argv` prüft auch `--permission-mode default`, `--settings` = Lauf-Datei, `--setting-sources project`,
+  `--mcp-config` = leere Datei und keine `--x=wert`-Form.
+- Benutzer-Konfiguration gesperrt (`~/` und absolut): `.gitconfig`, `.config/git/**`, `.bashrc`, `.bash_profile`,
+  `.profile`, PowerShell-Profile, `.npmrc`, `.claude/**`.
+- UI-Tests nur im PowerShell-Werkzeug (dort bleibt `cd ui` erhalten; das Bash-Werkzeug setzt den Ordner zurück).

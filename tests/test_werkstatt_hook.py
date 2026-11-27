@@ -42,9 +42,16 @@ def pruefe(welt, befehl, werkzeug="Bash", cwd=None):
 
 
 class FakeRepo:
-    def __init__(self, spitze=SPITZE, schutz=(), master=ALT, eltern=(ALT, SPITZE)):
+    def __init__(self, spitze=SPITZE, schutz=(), master=ALT, eltern=(ALT, SPITZE), kopf="master", sauber=True):
         self.spitze, self.gruende, self.master, self.eltern = spitze, list(schutz), master, eltern
+        self.kopf_wert, self.sauber_wert = kopf, sauber
         self.fragen = []
+
+    def kopf(self):
+        return self.kopf_wert
+
+    def sauber(self):
+        return self.sauber_wert
 
     def commit(self, ref):
         self.fragen.append(ref)
@@ -78,7 +85,7 @@ ERLAUBT_WT = [
     "git diff --stat -- src/kushim/stage/x.py", "git log --oneline -20", "git log -1 master", "git log -n 5 --oneline",
     "git log -1 werkstatt/{ID}", "git show --stat", "git show HEAD", "git add src/kushim/stage/x.py",
     "git add src/kushim/stage/rezepte/neu.json tests/test_lorenz.py ui/src/components/X.tsx", 'git commit -m "Rezept Lorenz"',
-    "git commit -m 'Rezept: Lorenz, mit Reglern'", "git restore --staged src/kushim/stage/x.py",
+    "git commit -m 'Rezept: Lorenz mit Reglern'", "git restore --staged src/kushim/stage/x.py",
     "git restore src/kushim/stage/x.py", "git switch werkstatt/{ID}", "git branch --show-current",
     "git -C {R} status", "git -C {R} branch --show-current",
     "{PY} -m pytest", "{PY} -m pytest -q", "{PY} -m pytest -q -x", "{PY} -m pytest -q tests/test_lorenz.py",
@@ -246,7 +253,7 @@ def test_arbeitsordner_nur_worktree_oder_ui(welt):
 
 # --- Werkzeuge und Eingabe ---------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("werkzeug", ["Read", "Edit", "Write", "Glob", "Grep", "Skill", "ToolSearch", "Task", "Agent",
+@pytest.mark.parametrize("werkzeug", ["Read", "Edit", "Write", "Glob", "Grep", "ToolSearch", "Task", "Agent",
                                       "TaskStop", "TodoWrite"])
 def test_datei_werkzeuge_gehen_weiter(welt, werkzeug):
     roh = json.dumps({"tool_name": werkzeug, "tool_input": {"file_path": "x"}, "cwd": welt["wt"]})
@@ -349,6 +356,7 @@ def test_echtes_repo_merge_revert_und_gemergt(repo):
 
 def test_echtes_repo_geschuetzte_aenderung_blockiert_den_merge(repo):
     sha = _neu(repo, "rules.py", "REGEL = 0\n", "src/kushim/safety")
+    _git(repo, "checkout", "-q", "master")
     gruende = hook.pruefe_merge(repo, WID, sha, hook.GitLeser(repo))
     assert "GESCHUETZT src/kushim/safety/rules.py" in gruende
     assert not (repo / "run" / "werkstatt" / WID / "merge.json").exists()
@@ -357,6 +365,7 @@ def test_echtes_repo_geschuetzte_aenderung_blockiert_den_merge(repo):
 def test_echtes_repo_nachgeschobener_commit_wird_nicht_gemergt(repo):
     sha = _neu(repo, "b.py")
     _neu(repo, "c.py")                                                         # danach nachgeschoben
+    _git(repo, "checkout", "-q", "master")
     assert hook.pruefe_merge(repo, WID, sha, hook.GitLeser(repo))[0].startswith("MERGE_HASH")
 
 
@@ -369,3 +378,160 @@ def test_merge_json_nur_in_fester_form(tmp_path, daten):
     ziel.parent.mkdir(parents=True)
     ziel.write_text(json.dumps(daten), encoding="utf-8")
     assert status.lies_merge(tmp_path, WID) is None and not status.merge_geprueft(tmp_path, WID)
+
+
+# --- Nachprüfung 3 (2026-11-27): unabhängig von kushim, Skill, Texte, Frist, Hauptordner -----------------------------------
+
+import ast  # noqa: E402
+import importlib.util  # noqa: E402
+import sys  # noqa: E402
+
+WERKSTATT = Path(hook.__file__).resolve().parent
+
+
+@pytest.mark.parametrize("datei", ["hook.py", "schutz.py", "befehl.py", "status.py"])
+def test_nur_standardbibliothek_und_nachbardateien(datei):
+    baum = ast.parse((WERKSTATT / datei).read_text(encoding="utf-8"))
+    module = set()
+    for n in ast.walk(baum):
+        if isinstance(n, ast.Import):
+            module |= {a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            assert n.level == 0, f"{datei}: relativer Import"                 # kein `from ..procflags`, kein `from .`
+            module.add((n.module or "").split(".")[0])
+    erlaubt = set(sys.stdlib_module_names) | {"__future__"}
+    assert module <= erlaubt, module - erlaubt
+    quelle = (WERKSTATT / datei).read_text(encoding="utf-8")
+    assert not any("kushim" in z for z in quelle.splitlines() if z.lstrip().startswith(("import ", "from ")))
+
+
+def _frei_laden(datei, monkeypatch):
+    """Lädt eine werkstatt-Datei per Pfad wie `python -I <pfad>` (ohne Paket) und prüft, dass kein kushim-Modul geladen wird."""
+    for k in [k for k in sys.modules if k == "kushim" or k.startswith("kushim.")]:
+        monkeypatch.delitem(sys.modules, k)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if "kushim" not in p.lower() or "site-packages" in p.lower()])
+    spec = importlib.util.spec_from_file_location(f"werkstatt_probe_{Path(datei).stem}", WERKSTATT / datei)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_hook_per_pfad_laedt_weder_kushim_init_noch_procflags(welt, monkeypatch):
+    try:
+        mod = _frei_laden("hook.py", monkeypatch)
+        daten = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": welt["wt"]})
+        assert mod.main([WID], eingabe=io.StringIO(daten), fehler=io.StringIO(), root=welt["root"], repo=FakeRepo()) == 0
+        assert not any(k == "kushim" or k.startswith("kushim.") for k in sys.modules)
+        assert Path(sys.modules["schutz"].__file__).resolve() == WERKSTATT / "schutz.py"
+        assert Path(sys.modules["status"].__file__).resolve() == WERKSTATT / "status.py"
+    finally:
+        for k in ("schutz", "status", "werkstatt_probe_hook"):
+            sys.modules.pop(k, None)
+
+
+def test_befehl_per_pfad_laedt_weder_kushim_init_noch_procflags(monkeypatch, capsys):
+    try:
+        mod = _frei_laden("befehl.py", monkeypatch)
+        assert mod.main(["schutz", "--repo", "x", "a", "b"]) == 2
+        assert mod.main(["status", "../x", "plan"]) == 1                       # ungültige id: nichts geschrieben
+        assert not any(k == "kushim" or k.startswith("kushim.") for k in sys.modules)
+        with pytest.raises(ImportError):
+            mod._geschwister("launch")                                         # nur status und schutz
+    finally:
+        for k in ("schutz", "status", "werkstatt_probe_befehl"):
+            sys.modules.pop(k, None)
+
+
+def test_status_notaus_marke_wie_der_killswitch():
+    from kushim.safety import killswitch
+    assert status.NOTAUS_MARKE == killswitch.MARKER
+
+
+def test_ein_importfehler_ergibt_exit_2(welt, monkeypatch):
+    monkeypatch.setattr(hook, "_MODULE", {})
+
+    def kaputt(name):
+        raise ImportError(name)
+    monkeypatch.setattr(hook, "_geschwister", kaputt)
+    code, text = lauf(welt, "git status")
+    assert code == 2 and "hook_fehler" in text
+    roh = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "x"}, "cwd": welt["wt"]})
+    assert lauf(welt, roh=roh)[0] == 2                                         # auch für Datei-Werkzeuge: fail-closed
+
+
+@pytest.mark.parametrize("eingabe, code", [({"skill": "kushim-werkstatt", "args": WID}, 0), ({"skill": "kushim-werkstatt"}, 0),
+                                           ({"skill": "kushim-restart"}, 2), ({"skill": "update-config"}, 2),
+                                           ({"skill": "Kushim-Werkstatt"}, 2), ({}, 2), ("kushim-werkstatt", 2)])
+def test_skill_nur_kushim_werkstatt(welt, eingabe, code):
+    roh = json.dumps({"tool_name": "Skill", "tool_input": eingabe, "cwd": welt["wt"]})
+    assert lauf(welt, roh=roh)[0] == code
+
+
+@pytest.mark.parametrize("befehl, grund", [
+    ("git commit -m Merge,routine/foo", "git_commit"), ('git commit -m "x"" y"', "anfuehrungszeichen"),
+    ("git commit -m 'a' 'b'", "anfuehrungszeichen"), ("git commit -m \"a'", "anfuehrungszeichen"),
+    ("git commit -m a@b", "git_commit"), ("git commit -m a#b", "git_commit"), ("git commit -m a+b", "git_commit"),
+    ("git commit -m a=b", "git_commit"), ('git commit -m "a, b"', "git_commit"), ("git commit -m x\"y\"", "anfuehrungszeichen"),
+    ("git commit -m \"\"", "anfuehrungszeichen"), ('git -C {R} merge --no-ff {SPITZE} -m "Merge, routine"', "hauptordner"),
+    ('git -C {R} merge --no-ff {SPITZE} -m "a"" b"', "anfuehrungszeichen"),
+])
+def test_nachrichten_nur_mit_fester_zeichenklasse(welt, befehl, grund):
+    assert pruefe(welt, befehl) == grund
+
+
+@pytest.mark.parametrize("befehl", ["git commit -m Merge,routine/foo", "git status, x", "git add a,b"])
+def test_powershell_kein_komma(welt, befehl):
+    assert pruefe(welt, befehl, "PowerShell") == "zeichen"
+
+
+def test_nachricht_mit_erlaubten_zeichen(welt):
+    assert pruefe(welt, 'git commit -m "Rezept: Lorenz-Attraktor v1.2 in stage/rezepte"') is None
+    assert pruefe(welt, 'git commit -m "Rezept Lorenz"', "PowerShell") is None
+    assert pruefe(welt, MERGE_BEFEHL) is None
+
+
+@pytest.mark.parametrize("repo, grund", [(FakeRepo(kopf="routine/x"), "MERGE_HAUPTORDNER"), (FakeRepo(kopf=None), "MERGE_HAUPTORDNER"),
+                                         (FakeRepo(sauber=False), "MERGE_HAUPTORDNER")])
+def test_merge_nur_auf_sauberem_master(welt, repo, grund):
+    code, text = lauf(welt, MERGE_BEFEHL, repo=repo)
+    assert code == 2 and grund in text
+    assert not any(isinstance(f, tuple) for f in repo.fragen)                 # keine Schutzprüfung mehr angefangen
+
+
+def test_git_leser_mit_gesamtfrist(repo, monkeypatch):
+    jetzt = [0.0]
+    leser = hook.GitLeser(repo, frist_s=10, uhr=lambda: jetzt[0])
+    assert leser.kopf() == f"werkstatt/{WID}" and leser.sauber()
+    zeiten = []
+    echt = hook._schutz().subprocess.run
+
+    def spion(argv, **kw):
+        zeiten.append(kw["timeout"])
+        jetzt[0] += 4                                                       # jeder Aufruf „dauert“ 4 s
+        return echt(argv, **kw)
+    monkeypatch.setattr(hook._schutz().subprocess, "run", spion)
+    leser.commit("master")
+    assert zeiten and zeiten[-1] <= 10
+    assert leser.schutz("master", f"werkstatt/{WID}") == ["GIT_FEHLER"]   # die Frist reicht nicht: abgelehnt
+    assert all(t <= 10 for t in zeiten) and min(zeiten) < 10
+    jetzt[0] = 100
+    with pytest.raises(RuntimeError):
+        leser.commit("master")
+
+
+def test_merge_frist_unter_dem_hook_limit():
+    vorlage = json.loads((Path(hook.__file__).resolve().parents[3] / ".claude" / "werkstatt-settings.json").read_text(encoding="utf-8"))
+    limit = vorlage["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"]
+    assert hook.MERGE_FRIST_S < 100 and hook.MERGE_FRIST_S < limit
+
+
+def test_schutz_git_nutzt_die_restzeit(tmp_path, monkeypatch):
+    schutz = hook._schutz()
+    gesehen = []
+    monkeypatch.setattr(schutz.subprocess, "run", lambda argv, **kw: gesehen.append(kw["timeout"]) or
+                        subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b""))
+    schutz._git("git", tmp_path, ["status"])
+    schutz.mit_frist(lambda: 5.0, schutz._git, "git", tmp_path, ["status"])
+    with pytest.raises(RuntimeError):
+        schutz.mit_frist(lambda: 0.0, schutz._git, "git", tmp_path, ["status"])
+    assert gesehen == [schutz.GIT_TIMEOUT_S, 5.0] and schutz._FRIST is None

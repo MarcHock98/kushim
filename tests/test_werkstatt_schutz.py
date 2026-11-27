@@ -225,7 +225,7 @@ def test_der_git_leser_ist_nur_lesend_ohne_shell_und_ohne_netz():
     assert "timeout" in kw and isinstance(aufrufe[0].args[0], ast.Name)
     module = {a.name for n in ast.walk(baum) if isinstance(n, ast.Import) for a in n.names}
     module |= {n.module or "" for n in ast.walk(baum) if isinstance(n, ast.ImportFrom)}
-    assert module <= {"__future__", "difflib", "os", "re", "subprocess", "dataclasses", "pathlib", "procflags"}, module
+    assert module <= {"__future__", "difflib", "os", "re", "subprocess", "dataclasses", "pathlib", "sys", "typing"}, module
     # Nur lesende git-Befehle
     befehle = set()
     for n in ast.walk(baum):
@@ -459,3 +459,49 @@ def test_integration_harmlos_bleibt_ok_neben_den_neuen_sperren(repo):
     _commit(repo, "harmlos")
     ergebnis = pruefe_commits(repo, "master", "werkstatt")
     assert ergebnis.ok, ergebnis.gruende
+
+
+# --- Nachprüfung 3 (2026-11-27): Paket-Einstieg, Module im Wurzelordner, verdeckte Module in tests/ --------------------
+
+NEU_GESCHUETZT = [
+    "src/kushim/__init__.py", "src/kushim/procflags.py", "src/kushim/cli.py", "src/kushim/appstart.py",
+    "neu.py", "x.pth", "paket/__init__.py", "paket/modul.py", "kushim.py", "pytest.py", "src/neu.py", "src/kushim2/x.py",
+    "src/anders/__init__.py", "src/x.pth", "src/README", "tests/pytest.py", "tests/_pytest/__init__.py", "tests/_pytest/x.py",
+    "tests/json.py", "tests/os/__init__.py", "tests/sub/re.py", "tests/kushim/x.py", "tests/pluggy.py", "tests/site.py",
+    "tests/typing.py", "tests/unittest/x.py",
+]
+
+
+@pytest.mark.parametrize("pfad", NEU_GESCHUETZT)
+def test_paket_einstieg_und_verdeckende_module_sind_gesperrt(pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"A\t{pfad}")
+
+
+@pytest.mark.parametrize("pfad", ["src/kushim/stage/neu.py", "src/kushim/stage/rezepte/x.json", "tests/test_lorenz.py",
+                                  "tests/fixtures/lorenz.json", "ui/src/lib/x.ts", "docs/beispiel.py", "tests/helfer_lorenz.py",
+                                  "ui/scripts_neu.py", "src/kushim/api/neu_api.py", "README.md"])
+def test_normale_dateien_bleiben_frei(pfad):
+    assert ("GESCHUETZT", pfad) not in _codes(f"A\t{pfad}")
+
+
+def test_bestehende_testdateien_verdecken_nichts():
+    for p in (Path(__file__).resolve().parent).rglob("*"):
+        rel = "tests/" + p.relative_to(Path(__file__).resolve().parent).as_posix()
+        teile = schutz._normiere(rel)[0].split("/")
+        for t in teile[1:]:
+            name = t.rsplit(".", 1)[0] if t.endswith(schutz.PY_ENDUNGEN) else t
+            assert name not in schutz.VERDECKT or name == "__pycache__", rel
+
+
+def test_integration_modul_im_wurzelordner_im_echten_repo(repo):
+    _schreibe(repo, "sitecheck.py", "import os\n")
+    _schreibe(repo, "tests/json.py", "x = 1\n")
+    _commit(repo, "verdecken")
+    gruende = {(g.code, g.pfad) for g in pruefe_commits(repo, "master", "werkstatt").gruende}
+    assert {("GESCHUETZT", "sitecheck.py"), ("GESCHUETZT", "tests/json.py")} <= gruende
+
+
+def test_schutz_braucht_nichts_ausserhalb_von_werkstatt():
+    assert schutz.hidden() == ({"creationflags": 0x08000000} if os.name == "nt" else {})
+    from kushim import procflags
+    assert schutz.hidden() == procflags.hidden()

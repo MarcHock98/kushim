@@ -16,9 +16,18 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
+import sys
 from pathlib import Path
+from typing import Callable
 
-from ..procflags import hidden
+# Nur Standardbibliothek (Nachprüfung H1): dieses Modul lädt nichts außerhalb von src/kushim/werkstatt/, auch nicht
+# kushim/__init__.py oder procflags.py. Lokale Kopie von procflags.hidden:
+CREATE_NO_WINDOW = 0x08000000
+
+
+def hidden() -> dict:
+    """Hilfsprozess ohne Konsolenfenster (Windows), sonst keine Angaben."""
+    return {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 # --- Feste Codes --------------------------------------------------------------------------------------------------
 
@@ -76,7 +85,17 @@ GESCHUETZTE_DATEIEN = frozenset({
     "src/kushim/api/werkstatt_api.py", "src/kushim/stage/auftrag.py", "src/kushim/voice/earcon.py",
     "ui/src/components/auftragcard.tsx", "ui/src/components/permissionbar.tsx", "ui/src/components/approvalbar.tsx",
     "tests/test_auftrag.py", "tests/test_entwickle.py", "tests/test_werkstatt_api.py", "tests/test_werkstatt_schutz.py",
+    # Paket-Einstieg und Start von kushim (Nachprüfung H1, 2026-11-27)
+    "src/kushim/__init__.py", "src/kushim/procflags.py", "src/kushim/cli.py", "src/kushim/appstart.py",
 })
+# Wurzelordner, unter denen Python-Dateien liegen dürfen; anderswo (Repo-Wurzel, direkt unter src/, andere Pakete unter
+# src/) verdecken sie Module oder werden beim Start geladen (Nachprüfung M2).
+PY_WURZELN = frozenset({"src", "tests", "ui", "docs"})
+PY_ENDUNGEN = (".py", ".pyw", ".pyi", ".pth")
+# Namen, die in tests/ Module verdecken würden (pytest legt Testordner vorn in sys.path)
+VERDECKT = frozenset({n.lower() for n in sys.stdlib_module_names}) | frozenset({
+    "pytest", "_pytest", "py", "pluggy", "iniconfig", "packaging", "kushim", "setuptools", "pkg_resources",
+    "_distutils_hack", "pip", "numpy", "site", "sitecustomize", "usercustomize"})
 GESCHUETZTE_MUSTER = (
     re.compile(r"tests/test_no_egress[^/]*\.py"),
     re.compile(r"tests/test_werkstatt_[^/]*\.py"),
@@ -246,6 +265,16 @@ def ist_geschuetzt(schluessel: str) -> bool:
         return True
     if any(t in GESCHUETZTE_ORDNER_NAMEN for t in teile):
         return True
+    ist_py = teile[-1].endswith(PY_ENDUNGEN)
+    if ist_py and (len(teile) == 1 or teile[0] not in PY_WURZELN):
+        return True                                  # .py im Wurzelordner oder in einem neuen Paket dort
+    if teile[0] == "src" and (len(teile) == 2 or teile[1] != "kushim"):
+        return True                                  # direkt unter src/ oder ein anderes Paket neben src/kushim
+    if teile[0] == "tests":
+        for t in teile[1:]:
+            name = t.rsplit(".", 1)[0] if t.endswith(PY_ENDUNGEN) else t
+            if name in VERDECKT:
+                return True                          # tests/pytest.py, tests/_pytest/, tests/json.py …
     return any(m.fullmatch(teile[-1]) for m in GESCHUETZTE_NAMEN)
 
 
@@ -479,11 +508,27 @@ def _git_programm() -> str | None:
     return None
 
 
+_FRIST: Callable[[], float] | None = None          # Restzeit in Sekunden für alle git-Aufrufe (nur `mit_frist`)
+
+
+def mit_frist(rest: Callable[[], float], fn: Callable[..., object], *args: object, **kw: object) -> object:
+    """Ruft `fn` auf; jeder git-Aufruf darin wartet höchstens die Restzeit `rest()` (Gesamtlimit, z. B. im Hook)."""
+    global _FRIST
+    alt, _FRIST = _FRIST, rest
+    try:
+        return fn(*args, **kw)
+    finally:
+        _FRIST = alt
+
+
 def _git(programm: str, repo: Path, args: list[str], eingabe: bytes | None = None, codes: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
+    zeit = GIT_TIMEOUT_S if _FRIST is None else min(GIT_TIMEOUT_S, _FRIST())
+    if zeit <= 0:
+        raise RuntimeError("git")                    # Gesamtlimit erreicht
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1"})
     befehl = [programm, "--no-pager", "-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-C", str(repo), *args]
-    r = subprocess.run(befehl, input=eingabe, capture_output=True, timeout=GIT_TIMEOUT_S, check=False, shell=False,
+    r = subprocess.run(befehl, input=eingabe, capture_output=True, timeout=zeit, check=False, shell=False,
                        cwd=str(repo), env=env, **hidden())
     if r.returncode not in codes:
         raise RuntimeError("git")
@@ -596,5 +641,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    # `sys` über `os`: die feste Importliste dieses Moduls (tests/test_werkstatt_schutz.py) bleibt unverändert.
-    raise SystemExit(main(os.sys.argv[1:]))
+    raise SystemExit(main(sys.argv[1:]))

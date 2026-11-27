@@ -799,9 +799,9 @@ def test_feste_werkzeugliste_und_pflicht_sperren(root):
 ])
 def test_ohne_pflicht_sperren_kein_start(root, aendern):
     argv = launch.claude_argv(EXE, root, WID, launch.mcp_pfad(root, WID), "12345678-1234-1234-1234-123456789abc")
-    launch.pruefe_argv(argv, root)
+    launch.pruefe_argv(argv, root, WID)
     with pytest.raises(launch.StartFehler) as e:
-        launch.pruefe_argv(aendern(argv), root)
+        launch.pruefe_argv(aendern(argv), root, WID)
     assert e.value.code == "argv"
 
 
@@ -902,3 +902,68 @@ def test_werkstatt_umgebung_ohne_claude_und_anthropic_variablen(monkeypatch):
     assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
     assert {k for k in namen if k.startswith(("CLAUDE", "ANTHROPIC"))} == {
         "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF"}
+
+
+# --- Nachprüfung 3 (2026-11-27): .claude in jeder Tiefe, Benutzer-Konfiguration, strengere Befehlszeile ------------------
+
+def _glob_regex(muster):
+    """Grobe gitignore-Deutung von `**` und `*` (nur für diese Probe)."""
+    import re as _re
+    teile = _re.split(r"(\*\*/|\*\*|\*)", muster)
+    ersatz = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
+    return _re.compile("".join(ersatz.get(t, _re.escape(t)) for t in teile))
+
+
+def test_claude_ordner_in_jeder_tiefe_nur_innerhalb_des_worktrees(root):
+    welt = Welt(root)
+    starte(root, welt)
+    deny = json.loads((root / "run" / "werkstatt" / WID / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+    wt = launch.posix_absolut(root / ".claude" / "worktrees" / f"werkstatt-{WID}")
+    for w in ("Edit", "Write"):
+        assert f"{w}(/{wt}/**/.claude/**)" in deny
+    assert "Edit(**/.claude/**)" not in deny                                  # keine Regel mit unklarer Wurzel
+    regel = _glob_regex(f"/{wt}/**/.claude/**")
+    for gesperrt in (f"/{wt}/.claude/settings.json", f"/{wt}/src/.claude/x.md", f"/{wt}/ui/a/.claude/b/c.json"):
+        assert regel.fullmatch(gesperrt), gesperrt
+    for frei in (f"/{wt}/src/kushim/stage/x.py", f"/{wt}/ui/src/components/X.tsx", f"/{wt}/tests/test_x.py"):
+        assert not regel.fullmatch(frei), frei                                # die Arbeit im Worktree bleibt möglich
+
+
+def test_benutzer_konfiguration_gesperrt(root, monkeypatch, tmp_path):
+    heim = tmp_path / "heim"
+    heim.mkdir()
+    monkeypatch.setattr(launch.Path, "home", classmethod(lambda cls: heim))
+    welt = Welt(root)
+    starte(root, welt)
+    deny = json.loads((root / "run" / "werkstatt" / WID / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+    basis = launch.posix_absolut(heim)
+    for p in (".gitconfig", ".config/git/**", ".bashrc", ".bash_profile", ".profile", "Documents/WindowsPowerShell/**",
+              "Documents/PowerShell/**", ".npmrc", ".claude/**"):
+        for w in ("Edit", "Write"):
+            assert f"{w}(~/{p})" in deny and f"{w}(/{basis}/{p})" in deny, (w, p)
+    for p in (".npmrc", ".claude/**", ".gitconfig"):
+        assert f"Read(~/{p})" in deny and f"Read(/{basis}/{p})" in deny
+
+
+@pytest.mark.parametrize("aendern", [
+    lambda a, r: [("plan" if x == "default" else x) for x in a],
+    lambda a, r: [("project,user" if x == "project" else x) for x in a],
+    lambda a, r: [(str(r / ".claude" / "werkstatt-settings.json") if x.endswith("settings.json") else x) for x in a],
+    lambda a, r: [(str(r / "mcp.json") if x.endswith("mcp-leer.json") else x) for x in a],
+    lambda a, r: [*a[:-1], "--allowedTools=Bash", a[-1]],
+    lambda a, r: [*a[:-1], "--allowed-tools", "Bash", a[-1]],
+    lambda a, r: [*a[:-1], "--settings=x.json", a[-1]],
+    lambda a, r: [*a[:-1], "--permission-mode", "default", a[-1]],                # doppelt
+])
+def test_befehlszeile_mit_festem_modus_einstellungen_und_quellen(root, aendern):
+    argv = launch.claude_argv(EXE, root, WID, launch.mcp_pfad(root, WID), "12345678-1234-1234-1234-123456789abc")
+    with pytest.raises(launch.StartFehler) as e:
+        launch.pruefe_argv(aendern(argv, root), root, WID)
+    assert e.value.code == "argv"
+
+
+def test_ui_tests_nur_ueber_powershell_vermerkt(root):
+    daten = launch.befehle(root, WID)
+    assert "PowerShell" in daten["tests_ui_werkzeug"] and daten["tests_ui"] == ["cd ui", "npm test", "npm run build", "cd .."]
+    skill = (REPO / ".claude" / "skills" / "kushim-werkstatt" / "SKILL.md").read_text(encoding="utf-8")
+    assert "nur im PowerShell-Werkzeug" in skill

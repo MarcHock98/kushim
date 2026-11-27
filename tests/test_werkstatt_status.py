@@ -165,4 +165,4 @@ def test_befehl_py_laedt_den_code_des_hauptordners(monkeypatch):
     assert befehl.main([]) == 2 and befehl.main(["anderes"]) == 2 and befehl.main(["schutz", "--repo", "x", "a", "b"]) == 2
     assert befehl.haupt_wurzel() == Path(befehl.__file__).resolve().parents[3]
     src = Path(befehl.__file__).read_text(encoding="utf-8")
-    assert "sys.path.insert(0, str(Path(__file__).resolve().parents[2]))" in src
+    assert "sys.path.insert(0, str(Path(__file__).resolve().parent))" in src
