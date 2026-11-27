@@ -111,24 +111,34 @@ export interface LaufApi {
   abbrechen: (id: string) => Promise<boolean | null>;  // true/false wie das Backend, null bei Fehler
 }
 
+/** Text in den Endphasen statt „Auftrag abbrechen“ (das Fenster kann nach dem Ende offen bleiben, `cmd /k`). */
+export const ENDE_TEXT = "Die Werkstatt ist beendet. Ist ihr Fenster noch offen, kannst du es hier schließen.";
+
 /** Stand der Werkstatt in der angenommenen Karte. Fragt nur, solange die Karte da ist und das Fenster nicht verdeckt ist. */
 export function WerkstattLauf({ id, start, api, now = () => Date.now() }: { id: string; start: StartInfo | null; api: LaufApi; now?: () => number }) {
   const [stand, setStand] = useState<LaufStatus | null>(null);
+  const [unbekannt, setUnbekannt] = useState(false);     // eine Antwort war ungültig: alten Stand nicht weiter zeigen
   const [frage, setFrage] = useState(false);
   const [meldung, setMeldung] = useState("");
   const nein = useRef<HTMLButtonElement>(null);
-  const fertig = stand?.vorhanden === true && stand.phase !== undefined && ENDPHASEN.includes(stand.phase) && !stand.laeuft;
+  const ende = stand?.vorhanden === true && stand.phase !== undefined && ENDPHASEN.includes(stand.phase);
   const startFehler = start !== null && !start.gestartet;
 
+  const uebernimm = (r: unknown) => {
+    const s = parseLaufStatus(r, id);
+    setStand(s);                                          // ungültig: der alte Stand wird geleert, nie halb gezeigt
+    setUnbekannt(s === null);
+  };
+
   useEffect(() => {
-    if (startFehler || fertig) return;                    // nichts gestartet oder zu Ende: keine Abfragen mehr
+    if (startFehler || ende) return;                      // nichts gestartet oder zu Ende: keine Abfragen mehr
     let stop = false, busy = false;
     const get = async () => {
       if (stop || busy || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
       busy = true;
       try {
         const r = await api.status(id);
-        if (!stop) { const s = parseLaufStatus(r, id); if (s) setStand(s); }
+        if (!stop) uebernimm(r);
       } finally { busy = false; }
     };
     void get();
@@ -136,7 +146,7 @@ export function WerkstattLauf({ id, start, api, now = () => Date.now() }: { id: 
     const onVis = () => { if (document.visibilityState === "visible") void get(); };
     document.addEventListener("visibilitychange", onVis);
     return () => { stop = true; clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
-  }, [id, api, startFehler, fertig]);
+  }, [id, api, startFehler, ende]);
   useEffect(() => { if (frage) nein.current?.focus(); }, [frage]);
 
   const abbrechen = async () => {
@@ -144,14 +154,17 @@ export function WerkstattLauf({ id, start, api, now = () => Date.now() }: { id: 
     const ok = await api.abbrechen(id);
     setMeldung(ok === true ? "Abgebrochen. Das Werkstatt-Fenster wird beendet."
       : ok === false ? "Keine Werkstatt zu diesem Auftrag gefunden." : "Abbrechen hat nicht geklappt. Im Notfall: NOTAUS.");
-    const r = await api.status(id);
-    const s = parseLaufStatus(r, id);
-    if (s) setStand(s);
+    uebernimm(await api.status(id));
+  };
+  const schliessen = async () => {
+    const ok = await api.abbrechen(id);                   // dasselbe Backend: beendet nur das Fenster dieser Werkstatt
+    setMeldung(ok === true ? "Das Werkstatt-Fenster wird geschlossen." : ok === false ? "Kein Werkstatt-Fenster gefunden."
+      : "Schließen hat nicht geklappt. Bitte das Fenster selbst schließen.");
   };
 
   if (startFehler) return <p className="lauf-fehler" role="alert">{startFehlerText(start?.fehler)}</p>;
   const sekunden = stand?.gestartet !== undefined ? now() / 1000 - stand.gestartet : 0;
-  const kannAbbrechen = !fertig && (stand?.laeuft === true || (stand?.vorhanden === true) || start?.gestartet === true);
+  const kannAbbrechen = !ende && (unbekannt || stand?.laeuft === true || stand?.vorhanden === true || start?.gestartet === true);
   return (
     <div className="lauf" aria-label="Werkstatt">
       {stand?.vorhanden ? (
@@ -165,10 +178,20 @@ export function WerkstattLauf({ id, start, api, now = () => Date.now() }: { id: 
           <dt>Tests laut Werkstatt</dt>
           <dd>{stand.tests!.bestanden} bestanden, {stand.tests!.fehlgeschlagen} fehlgeschlagen</dd>
         </dl>
+      ) : unbekannt ? (
+        <p className="ap-note">Stand unbekannt (die letzte Antwort war ungültig).</p>
       ) : (
         <p className="ap-note">{start?.gestartet ? "Werkstatt-Fenster gestartet. Noch kein Stand von der Werkstatt." : "Noch kein Stand von der Werkstatt."}</p>
       )}
       {meldung && <p className="ap-note" role="status">{meldung}</p>}
+      {ende && (
+        <>
+          <p className="ap-note">{ENDE_TEXT}</p>
+          <div className="ap-actions">
+            <button type="button" className="ap-btn" onClick={() => void schliessen()}>Fenster schließen</button>
+          </div>
+        </>
+      )}
       {kannAbbrechen && !frage && (
         <div className="ap-actions">
           <button type="button" className="ap-btn lauf-stop" onClick={() => setFrage(true)}>Auftrag abbrechen</button>
@@ -183,7 +206,7 @@ export function WerkstattLauf({ id, start, api, now = () => Date.now() }: { id: 
           </div>
         </div>
       )}
-      <p className="ap-time">Hält nur diese Werkstatt an. Für alles gilt der NOTAUS.</p>
+      {!ende && <p className="ap-time">Hält nur diese Werkstatt an. Für alles gilt der NOTAUS.</p>}
     </div>
   );
 }

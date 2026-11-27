@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { ACCEPTED_TEXT, ABBRECHEN_FRAGE, AuftragCard, LAUF_POLL_MS, parseLaufStatus, startFehlerText, WerkstattLauf,
+import { ACCEPTED_TEXT, ABBRECHEN_FRAGE, AuftragCard, ENDE_TEXT, LAUF_POLL_MS, parseLaufStatus, startFehlerText, WerkstattLauf,
   type LaufApi } from "./components/AuftragCard";
 import { ARM_MS } from "./components/PermissionBar";
 import { ApiClient } from "./lib/api";
@@ -229,5 +229,46 @@ describe("Werkstatt in der App", () => {
     expect(m.laeufe[ID].phase).toBe("abgebrochen");
     expect(m.laeufe[ID].grund).toBe("notaus");
     expect(m.auftraege.map((x) => x.id)).toEqual([ID]);                              // nicht gestartet: verfallen
+  });
+});
+
+/* ----- Nachprüfung 2026-11-27: Endphasen und ungültige Antworten ----------------------------------------------------- */
+
+describe("Endphasen und ungültige Antworten", () => {
+  for (const phase of ["gemergt", "fehler", "abgebrochen"] as const) {
+    it(`in der Endphase ${phase}: kein „Auftrag abbrechen“, sondern „Fenster schließen“ (auch wenn noch läuft)`, async () => {
+      const { api, stop } = fakeApi(wire({ phase, laeuft: true, grund: phase === "abgebrochen" ? "werkstatt" : "" }));
+      render(<WerkstattLauf id={ID} start={{ gestartet: true }} api={api} now={() => NOW} />);
+      await screen.findByText(ENDE_TEXT);
+      expect(screen.queryByRole("button", { name: "Auftrag abbrechen" })).toBeNull();
+      expect(screen.queryByText("Hält nur diese Werkstatt an. Für alles gilt der NOTAUS.")).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Fenster schließen" })); });
+      expect(stop).toHaveBeenCalledWith(ID);
+      await screen.findByText("Das Werkstatt-Fenster wird geschlossen.");
+    });
+  }
+
+  it("ist eine spätere Antwort ungültig, wird der alte Stand geleert: „Stand unbekannt“", async () => {
+    vi.useFakeTimers();
+    let antwort: unknown = wire();
+    const status = vi.fn(async (_id: string) => antwort);
+    const api: LaufApi = { status, abbrechen: vi.fn(async () => true) };
+    render(<WerkstattLauf id={ID} start={{ gestartet: true }} api={api} now={() => NOW} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText("testet")).toBeInTheDocument();
+    antwort = wire({ branch: "werkstatt/fremd0001", phase: "bereit" });               // gefälschter oder kaputter Stand
+    await act(async () => { vi.advanceTimersByTime(LAUF_POLL_MS); });
+    expect(screen.queryByText("testet")).toBeNull();
+    expect(screen.queryByText("bereit zum Merge")).toBeNull();
+    expect(screen.queryByText("412 bestanden, 0 fehlgeschlagen")).toBeNull();
+    expect(screen.getByText("Stand unbekannt (die letzte Antwort war ungültig).")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Auftrag abbrechen" })).toBeInTheDocument();   // Anhalten bleibt möglich
+    antwort = null;                                                                   // Dienst nicht erreichbar
+    await act(async () => { vi.advanceTimersByTime(LAUF_POLL_MS); });
+    expect(screen.getByText("Stand unbekannt (die letzte Antwort war ungültig).")).toBeInTheDocument();
+    antwort = wire({ phase: "sicherheit" });
+    await act(async () => { vi.advanceTimersByTime(LAUF_POLL_MS); });
+    expect(screen.getByText("Sicherheitsprüfung")).toBeInTheDocument();
+    expect(screen.queryByText(/^Stand unbekannt/)).toBeNull();
   });
 });
