@@ -269,3 +269,18 @@ erscheint im Werkstatt-Fenster als Dialog. Abschnitt 6 gilt mit diesen Änderung
 - Geprüft im eingebauten Text von Claude Code (Programmdatei, ohne sie zu starten): `--no-chrome` ist ein bekannter
   Schalter, PreToolUse „Exit code 2 - show stderr to model and block tool call“, `disableBypassPermissionsMode` erlaubt
   nur `"disable"`.
+
+## 8. Nachprüfung 2 (2026-11-27): Hook als Erlaubt-Liste, feste Werkzeugliste
+
+Die Sperrliste im Hook war umgehbar; der Hook ist jetzt eine strenge **Erlaubt-Liste** (fail-closed, Rückgabe 2 für alles,
+was nicht genau passt; Formen siehe `src/kushim/werkstatt/hook.py`). Eingabewörter werden rein lexikalisch geprüft (kein
+`realpath`, kein Dateizugriff). Merge nur per vollem Hash der geprüften Spitze von `werkstatt/<id>`, Revert nur des
+eigenen Merges aus `merge.json`. `matcher` ist `*`: Datei-Werkzeuge gehen weiter, jedes andere Werkzeug außer Bash und
+PowerShell wird blockiert.
+- `--tools Read,Edit,Write,Glob,Grep,Bash,PowerShell,Task,Skill,ToolSearch` (laut eingebauter Hilfe: „Built-in tools to make
+  available“). `--disallowedTools` ist Pflicht (`pruefe_argv`) und sperrt zusätzlich Monitor, RemoteTrigger,
+  PushNotification, Cron*, ScheduleWakeup, SendMessage, ListAgents, Enter-/ExitWorktree, NotebookEdit, `pwsh`, `powershell`,
+  `cmd` sowie `Edit`/`Write` auf `run/werkstatt/**` (absolut).
+- Vor dem Start: `PY` und `HOOK` müssen da sein, der Hook-Selbsttest (harmlos = 0, verboten = 2) muss bestehen.
+- `werkstatt_env` ohne `CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_*SESSION*`, `ANTHROPIC_*`; nur `CLAUDE_CODE_OAUTH_TOKEN`
+  (Anmeldung, wie `claude_cli.base.clean_env`) und die zwei Schalter aus `channel/launch.claude_env` bleiben.

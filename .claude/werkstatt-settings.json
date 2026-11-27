@@ -287,13 +287,34 @@
       "Edit(/assets/**)",
       "mcp__computer-use",
       "mcp__claude-in-chrome",
-      "mcp__*"
+      "mcp__*",
+      "Monitor",
+      "RemoteTrigger",
+      "PushNotification",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "ScheduleWakeup",
+      "SendMessage",
+      "ListAgents",
+      "EnterWorktree",
+      "ExitWorktree",
+      "NotebookEdit",
+      "PowerShell(pwsh)",
+      "PowerShell(pwsh *)",
+      "PowerShell(powershell)",
+      "PowerShell(powershell *)",
+      "PowerShell(cmd)",
+      "PowerShell(cmd *)",
+      "PowerShell(cmd.exe *)",
+      "Edit(run/werkstatt/**)",
+      "Write(run/werkstatt/**)"
     ]
   },
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",

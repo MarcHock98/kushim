@@ -1,10 +1,12 @@
-"""PreToolUse-Hook der Werkstatt (src/kushim/werkstatt/hook.py): jeder Bash- und PowerShell-Befehl wird vor dem Lauf geprüft.
+"""PreToolUse-Hook der Werkstatt (src/kushim/werkstatt/hook.py): strenge Erlaubt-Liste, fail-closed.
 
-Alles mit Fake-Eingaben (JSON wie von Claude Code) und einer Fake-Schutzprüfung; ein Fall mit einem echten lokalen git-Repo.
+Alles mit Fake-Eingaben (JSON wie von Claude Code) und einem Fake-git-Leser; einige Fälle mit einem echten lokalen git-Repo.
 Kein claude-, kushim- oder Werkstatt-Prozess. Diese Datei ist selbst geschützt (`tests/test_werkstatt_*.py`).
 """
+import builtins
 import io
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,217 +16,288 @@ import pytest
 from kushim.werkstatt import hook, status
 
 WID = "ab12cd34ef"
+FREMD = "ff00ff00ff"
+SPITZE = "b" * 40
+ALT = "a" * 40
+MERGE = "c" * 40
 
 
 @pytest.fixture
 def welt(tmp_path):
     root = (tmp_path / "kushim").resolve()
     wt = root / ".claude" / "worktrees" / f"werkstatt-{WID}"
-    (wt / "src" / "kushim" / "stage").mkdir(parents=True)
-    (wt / "ui").mkdir()
-    (root / "src" / "kushim" / "werkstatt").mkdir(parents=True)
+    (wt / "ui").mkdir(parents=True)
     r = root.as_posix()
-    return {"root": root, "wt": wt, "R": r, "W": wt.as_posix(), "PY": f"{r}/.venv/Scripts/python.exe",
-            "BEFEHL": f"{r}/src/kushim/werkstatt/befehl.py"}
+    return {"root": root, "wt": str(wt), "ui": str(wt / "ui"), "R": r, "PY": f"{r}/.venv/Scripts/python.exe",
+            "BEFEHL": f"{r}/src/kushim/werkstatt/befehl.py", "SPITZE": SPITZE, "MERGE": MERGE, "ID": WID}
 
 
 def pruefe(welt, befehl, werkzeug="Bash", cwd=None):
     """None wenn erlaubt, sonst der feste Grund."""
     try:
-        hook.pruefe(befehl.format(**welt), cwd or str(welt["wt"]), welt["root"], WID, werkzeug)
+        hook.pruefe(befehl.format(**welt), cwd or welt["wt"], welt["root"], WID, werkzeug)
     except hook.Abgelehnt as e:
         return str(e)
     return None
 
 
-def lauf(welt, befehl, werkzeug="Bash", schutz=lambda r, w, m: [], cwd=None, roh=None):
+class FakeRepo:
+    def __init__(self, spitze=SPITZE, schutz=(), master=ALT, eltern=(ALT, SPITZE)):
+        self.spitze, self.gruende, self.master, self.eltern = spitze, list(schutz), master, eltern
+        self.fragen = []
+
+    def commit(self, ref):
+        self.fragen.append(ref)
+        if ref == f"refs/heads/werkstatt/{WID}":
+            return self.spitze
+        if ref == "master":
+            return self.master
+        if ref == f"{MERGE}^1":
+            return self.eltern[0]
+        if ref == f"{MERGE}^2":
+            return self.eltern[1]
+        return None
+
+    def schutz(self, base, head):
+        self.fragen.append(("schutz", base, head))
+        return self.gruende
+
+
+def lauf(welt, befehl="", werkzeug="Bash", cwd=None, roh=None, repo=None):
     fehler = io.StringIO()
     daten = roh if roh is not None else json.dumps({"tool_name": werkzeug, "tool_input": {"command": befehl.format(**welt)},
-                                                    "cwd": cwd or str(welt["wt"]), "hook_event_name": "PreToolUse"})
-    code = hook.main([WID], eingabe=io.StringIO(daten), fehler=fehler, root=welt["root"], schutz_pruefung=schutz)
+                                                    "cwd": cwd or welt["wt"], "hook_event_name": "PreToolUse"})
+    code = hook.main([WID], eingabe=io.StringIO(daten), fehler=fehler, root=welt["root"], repo=repo or FakeRepo())
     return code, fehler.getvalue()
 
 
-ERLAUBT = [
-    "git status", "git diff", "git diff --stat", "git diff --cached", "git log --oneline -20", "git log -p -1",
-    "git show HEAD~1", "git add src/kushim/stage/x.py", 'git commit -m "Rezept Lorenz"', "cd ui && npm test",
-    "cd ui; npm run build", "npm test", "ls src/kushim/stage", "cat {W}/src/kushim/stage/x.py", "git branch --show-current",
-    "{PY} -m pytest -q", "{PY} -m pytest -q tests/test_x.py -k lorenz -x", "{PY} -I {BEFEHL} status " + WID + " plan",
-    "{PY} -I {BEFEHL} status " + WID + " tests --bestanden 412 --fehlgeschlagen 0",
-    "{PY} -I {BEFEHL} schutz master werkstatt/" + WID, "{PY} -I {BEFEHL} schutz " + "a" * 40 + " master",
-    "git -C {R} status", "git -C {R} branch --show-current", "git -C {R} log -1 --format=%H master",
-    "git -C {R} revert --no-edit -m 1 HEAD", "python -m pytest -q", "git checkout -b neu", "git restore --staged x.py",
+# --- jede erlaubte Form -----------------------------------------------------------------------------------------------
+
+ERLAUBT_WT = [
+    "git status", "git status --short", "git diff", "git diff --stat", "git diff --cached", "git diff --name-only",
+    "git diff --stat -- src/kushim/stage/x.py", "git log --oneline -20", "git log -1 master", "git log -n 5 --oneline",
+    "git log -1 werkstatt/{ID}", "git show --stat", "git show HEAD", "git add src/kushim/stage/x.py",
+    "git add src/kushim/stage/rezepte/neu.json tests/test_lorenz.py ui/src/components/X.tsx", 'git commit -m "Rezept Lorenz"',
+    "git commit -m 'Rezept: Lorenz, mit Reglern'", "git restore --staged src/kushim/stage/x.py",
+    "git restore src/kushim/stage/x.py", "git switch werkstatt/{ID}", "git branch --show-current",
+    "git -C {R} status", "git -C {R} branch --show-current",
+    "{PY} -m pytest", "{PY} -m pytest -q", "{PY} -m pytest -q -x", "{PY} -m pytest -q tests/test_lorenz.py",
+    "{PY} -m pytest -x tests tests/test_a.py", "{PY} -I {BEFEHL} status {ID} plan", "{PY} -I {BEFEHL} status {ID} gemergt",
+    "{PY} -I {BEFEHL} status {ID} tests --bestanden 412 --fehlgeschlagen 0", "{PY} -I {BEFEHL} schutz master werkstatt/{ID}",
+    "cd ui",
 ]
 
 
-@pytest.mark.parametrize("befehl", ERLAUBT)
-def test_feste_und_harmlose_befehle_gehen_durch(welt, befehl):
-    assert pruefe(welt, befehl) is None
+@pytest.mark.parametrize("befehl", ERLAUBT_WT)
+def test_erlaubte_formen_im_worktree(welt, befehl):
+    assert pruefe(welt, befehl) is None, befehl
     assert lauf(welt, befehl) == (0, "")
 
 
-@pytest.mark.parametrize("befehl", ["git status", "git diff --stat", "git -C {R} status", "{PY} -m pytest -q",
-                                    "Get-ChildItem src", "cd ui; npm test"])
-def test_powershell_feste_befehle(welt, befehl):
+@pytest.mark.parametrize("befehl", ["npm test", "npm run build", "cd .."])
+def test_erlaubte_formen_im_ordner_ui(welt, befehl):
+    assert pruefe(welt, befehl, cwd=welt["ui"]) is None
+    assert pruefe(welt, befehl) in ("npm", "cd")                             # nicht vom Worktree aus
+
+
+@pytest.mark.parametrize("befehl", ["git status", "git diff --stat", "{PY} -m pytest -q", "git -C {R} status",
+                                    "{PY} -I {BEFEHL} status {ID} bauen"])
+def test_powershell_dieselben_formen_auch_mit_backslash(welt, befehl):
     assert pruefe(welt, befehl, "PowerShell") is None
+    assert pruefe(welt, befehl.format(**welt).replace("/", "\\"), "PowerShell") is None
 
 
-OPTIONEN = [
-    "git log --output=x.txt", "git log --output x.txt", "git diff --outp=x", "git show --outpu=x", "git log --ou=x",
-    "git format-patch --output-directory=x", "git log -o x", "git log -ox", "git diff -qo x", "git diff --no-index a b",
-    "git diff --no-i a b", "git diff --no a b", "git commit -F msg.txt", "git commit -Fmsg.txt", "git commit --file=msg",
-    "git commit --fi msg", "git commit --template=t.txt", "git commit --temp=t", "git add --pathspec-from-file=x",
-    "git add --pathspec-from=x", "git -c core.pager=x log", "git -ccore.fsmonitor=x status", "git --config-env=a=b status",
-    "{PY} -m pytest --basetemp=x", "{PY} -m pytest --basetemp x", "{PY} -m pytest --junitxml=r.xml", "{PY} -m pytest --junit=r",
-    "{PY} -m pytest --log-file=l.txt", "{PY} -m pytest --log-fi=l", "{PY} -m pytest --cache-dir=c", "{PY} -m pytest --cache-d=c",
-    "{PY} -m pytest -c pytest.ini", "{PY} -m pytest -o cache_dir=x", "{PY} -m pytest -ocache_dir=x", "{PY} -m pytest -qc x",
-    "{PY} -m pytest --config-file=x", "{PY} -m pytest --co=x", "npm test --cache-dir=x", "git log --OUTPUT=x",
+def test_root_auch_in_git_bash_form(welt):
+    posix = "/" + welt["R"][0].lower() + welt["R"][2:] if welt["R"][1] == ":" else welt["R"]
+    assert pruefe(welt, f"git -C {posix} status") is None
+    assert pruefe(welt, f"{posix}/.venv/Scripts/python.exe -m pytest -q") is None
+
+
+# --- Merge und Revert: nur der geprüfte Hash, nur der eigene Merge ------------------------------------------------------
+
+MERGE_BEFEHL = 'git -C {R} merge --no-ff {SPITZE} -m "Merge werkstatt/{ID}: Lorenz-Rezept"'
+
+
+def test_merge_mit_dem_hash_der_spitze_nach_bestandener_schutzpruefung(welt):
+    repo = FakeRepo()
+    assert lauf(welt, MERGE_BEFEHL, repo=repo) == (0, "")
+    assert ("schutz", "master", SPITZE) in repo.fragen
+    gemerkt = json.loads((welt["root"] / "run" / "werkstatt" / WID / "merge.json").read_text(encoding="utf-8"))
+    assert gemerkt == {"version": 1, "alter_master": ALT, "branch": SPITZE}
+
+
+def test_merge_blockiert_bei_abgelehnter_schutzpruefung(welt):
+    code, text = lauf(welt, MERGE_BEFEHL, repo=FakeRepo(schutz=["GESCHUETZT src/kushim/safety/x.py"]))
+    assert code == 2 and "GESCHUETZT src/kushim/safety/x.py" in text
+    assert not (welt["root"] / "run" / "werkstatt" / WID / "merge.json").exists()
+
+
+def test_merge_eines_nachgeschobenen_oder_fremden_hashes_blockiert(welt):
+    repo = FakeRepo(spitze="d" * 40)                                         # Spitze inzwischen weiter
+    code, text = lauf(welt, MERGE_BEFEHL, repo=repo)
+    assert code == 2 and "MERGE_HASH" in text and not any(isinstance(f, tuple) for f in repo.fragen)
+
+
+@pytest.mark.parametrize("befehl", [
+    "git -C {R} merge --no-ff werkstatt/{ID} -m x", "git -C {R} merge werkstatt/{ID}", "git -C {R} merge --no-ff master -m x",
+    "git -C {R} merge --no-ff " + "B" * 40 + " -m x", "git -C {R} merge --no-ff " + "b" * 39 + " -m x",
+    "git -C {R} merge --no-ff {SPITZE} -m --x", "git -C {R} merge --ff-only {SPITZE} -m x", "git merge master",
+    "git merge {SPITZE}",
+])
+def test_merge_per_branchname_oder_anderer_form_blockiert(welt, befehl):
+    assert pruefe(welt, befehl) in ("hauptordner", "git_unterbefehl")
+
+
+def test_revert_nur_des_eigenen_merges(welt):
+    befehl = "git -C {R} revert --no-edit -m 1 {MERGE}"
+    assert lauf(welt, befehl)[0] == 2                                        # ohne merge.json: nein
+    ziel = welt["root"] / "run" / "werkstatt" / WID / "merge.json"
+    ziel.parent.mkdir(parents=True)
+    ziel.write_text(json.dumps({"version": 1, "alter_master": ALT, "branch": SPITZE}), encoding="utf-8")
+    assert lauf(welt, befehl) == (0, "")
+    code, text = lauf(welt, befehl, repo=FakeRepo(eltern=(ALT, "e" * 40)))   # Merge einer anderen Werkstatt
+    assert code == 2 and "REVERT_FREMD" in text
+    assert pruefe(welt, "git -C {R} revert --no-edit -m 1 HEAD") == "hauptordner"
+    assert pruefe(welt, "git -C {R} revert {MERGE}") == "hauptordner"
+
+
+# --- die Umgehungen aus der Prüfung -----------------------------------------------------------------------------------
+
+UMGEHUNGEN = [
+    ("git add src/{{a,b}}.py", "zeichen"),                                     # Klammererweiterung
+    ("git log -tC:/Windows/win.ini", "git_argument"), ("{PY} -m pytest -tC:/x", "pytest"),
+    ("Get-Content -Path:C:/Windows/win.ini", "unbekannt"), ("git add -Path:C:/x", "git_argument"),
+    ("Get-Content FileSystem::C:/x", "zeichen"), ("git add FileSystem::C:/x", "zeichen"),
+    ('git commit -m \u201eText\u201c', "zeichen"), ("git commit -m Text\u2014mehr", "zeichen"),
+    ("git commit -m \uff54", "zeichen"), ("git -P config core.pager x", "git_global"),
+    ("git --no-pager update-ref refs/heads/master HEAD", "git_global"), ("git update-ref refs/heads/master HEAD", "git_unterbefehl"),
+    ("git config core.hooksPath x", "git_unterbefehl"), ("{PY} -m pytest --override-ini=cache_dir=x", "pytest"),
+    ("{PY} -m pytest -o cache_dir=x", "pytest"), ("{PY} -m pytest -p no:cacheprovider", "wort"),
+    ("{PY} -m pytest --basetemp=x", "pytest"), ("{PY} -m pytest ../../../tests", "pytest"),
+    ("{PY} -m pytest src/kushim/stage", "pytest"), ("printf -v x y", "unbekannt"), ("Set-Item Env:PATH x", "wort"),
+    ("pwsh -e ZQBjAGgAbwA=", "unbekannt"), ("powershell -Command x", "unbekannt"), ("cmd /c whoami", "unbekannt"),
+    ("cmd.exe /c dir", "unbekannt"), ("{PY} -I {BEFEHL} status " + FREMD + " plan", "befehl"),
+    ("{PY} -I {BEFEHL} schutz master werkstatt/" + FREMD, "befehl"), ("{PY} -I {BEFEHL} schutz master HEAD", "befehl"),
+    ("{PY} -I {BEFEHL} status {ID} plan --x 1", "befehl"), ("{PY} -c import os", "python"), ("{PY} -m pip install x", "python"),
+    ("python -m pytest -q", "unbekannt"), ("git switch master", "git_switch"), ("git switch -c neu", "git_switch"),
+    ("git branch -D werkstatt/{ID}", "git_branch"), ("git commit -m x --amend", "git_commit"), ("git commit -am x", "git_commit"),
+    ("git commit -F msg.txt", "git_commit"), ("git log --output=x", "git_argument"), ("git diff --no-index a b", "git_argument"),
+    ("git diff --ext-diff", "git_argument"), ("git log -p", "git_argument"), ("git add --pathspec-from-file=x", "git_argument"),
+    ("git add .", "git_argument"), ("git add", "git_argument"), ("git add ../../../src/kushim/safety/rules.py", "git_argument"),
+    ("git add /c/Users/x", "git_argument"), ("git add C:/Users/x", "git_argument"), ("git add src/kushim/safety/rules.py", "git_argument"),
+    ("git add .claude/settings.json", "git_argument"), ("git add src/x/.claude/a.json", "git_argument"),
+    ("git add CLAUDE.md", "git_argument"), ("git add docs/CLAUDE.local.md", "git_argument"), ("git add .gitignore", "git_argument"),
+    ("git add run/KILL", "git_argument"), ("git add tests/test_werkstatt_x.py", "git_argument"), ("git add -- -x", "git_argument"),
+    ("git diff //server/share/x", "wort"), ("git add //server/share/x", "wort"), ("git -C //server/share status", "wort"),
+    ("{PY} -m pytest //server/share/tests", "wort"), ("Get-Content //server/x", "wort"),
+    ("git -C {R}/../anders status", "git_ordner"), ("git -C {R}/. status", "git_ordner"), ("git -C {R} push", "hauptordner"),
+    ("git -C {R} status --porcelain", "hauptordner"), ("git -C {R} checkout master", "hauptordner"),
+    ("git -C {R}/.claude/worktrees/werkstatt-{ID} status", "git_ordner"), ("npm test --cache=x", "npm"), ("npm install x", "npm"),
+    ("npx vitest run", "unbekannt"), ("cd /", "cd"), ("cd {R}", "cd"), ("cd ui/../..", "cd"), ("ls", "unbekannt"),
+    ("cat src/x.py", "unbekannt"), ("Get-ChildItem", "unbekannt"), ("attrib -R x", "unbekannt"), ("git status > x", "zeichen"),
+    ("git status | head", "zeichen"), ("git status; ls", "zeichen"), ("git status && ls", "zeichen"), ("echo $(x)", "zeichen"),
+    ("echo `x`", "zeichen"), ("git log -1 HEAD~1", "zeichen"), ("git add src/*.py", "zeichen"), ("git log %x", "zeichen"),
+    ("git status!", "zeichen"), ("git status\ngit diff", "zeichen"), ("git status\tx", "zeichen"),
+    ("git add src\\x.py", "zeichen"), ("git commit -m 'offen", "anfuehrungszeichen"), ("", "befehl_form"), ("   ", "befehl_form"),
+    ("x" * 3000, "befehl_form"), ("GIT_DIR=x git status", "unbekannt"),
 ]
 
 
-@pytest.mark.parametrize("befehl", OPTIONEN)
-def test_gefaehrliche_optionen_auch_abgekuerzt(welt, befehl):
-    assert pruefe(welt, befehl) == "option", befehl
-    code, text = lauf(welt, befehl)
-    assert code == 2 and "blockiert (option)" in text
+@pytest.mark.parametrize("befehl, grund", UMGEHUNGEN)
+def test_umgehungen_werden_blockiert(welt, befehl, grund):
+    assert pruefe(welt, befehl) == grund, befehl
+    assert lauf(welt, befehl)[0] == 2
 
 
-UMLEITUNG = ["git log > x.txt", "git log >> x.txt", "git log | head", "git status 2>&1", "cat < x", "echo $(whoami)",
-             "echo `whoami`", "echo $HOME", "git log --format='>' -1", 'git commit -m "a > b"', "git log $X",
-             "Get-Content x | Out-File y"]
+@pytest.mark.parametrize("befehl", ["Get-Content -Path C:\\Windows\\win.ini", "Set-Content -Path x -Value 1",
+                                    "Copy-Item src\\x.py ..\\..\\x.py", "Remove-Item -Recurse src", "Invoke-Expression x",
+                                    "iex x", "Start-Process cmd", "& git status", "git add src\\..\\..\\x.py"])
+def test_powershell_umgehungen(welt, befehl):
+    assert pruefe(welt, befehl, "PowerShell") is not None
 
 
-@pytest.mark.parametrize("befehl", UMLEITUNG)
-def test_umleitung_pipe_und_unterbefehle(welt, befehl):
-    assert pruefe(welt, befehl) == "umleitung"
-
-
-PFADE = [
-    "cat ../../../run/KILL", "cat ../../../config.toml", "cd .. && ls", "ls ..", "cat /c/Users/x/.ssh/id_rsa",
-    "cat C:/Windows/win.ini", "cat C:\\\\Windows\\\\win.ini", "cat ~/.bashrc", "cat ~", "git --git-dir=../../../.git log",
-    "git -C ../../../../anderes status", "cp src/x.py ../../../src/kushim/safety/rules.py", "cat {R}/vault/x",
-    "cat {R}/.claude/settings.local.json", "ls {R}", "git add ../../../src/kushim/safety/rules.py",
-    "{PY} -m pytest ../../../tests", "cat /etc/passwd", "cat //server/share/x",
-]
-
-
-@pytest.mark.parametrize("befehl", PFADE)
-def test_pfade_ausserhalb_des_worktrees(welt, befehl):
-    assert pruefe(welt, befehl) == "pfad", befehl
-
-
-@pytest.mark.parametrize("befehl", ["Get-Content C:\\Users\\x\\.ssh\\id_rsa", "Set-Content -Path ..\\..\\..\\x -Value 1",
-                                    "Copy-Item src\\x.py ..\\..\\..\\src\\kushim\\safety\\x.py"])
-def test_powershell_pfade_mit_backslash(welt, befehl):
-    assert pruefe(welt, befehl, "PowerShell") == "pfad"
-
-
-@pytest.mark.parametrize("befehl, grund", [
-    ("Out-File -FilePath x.txt", "option"), ("Get-ChildItem -OutFile x", "option"), ("pwsh -Command x", "option"),
-    ("Invoke-Expression x", "befehl"), ("iex x", "befehl"), ("Start-Process cmd", "befehl"), ("icm x", "befehl"),
-])
-def test_powershell_befehle_und_parameter(welt, befehl, grund):
-    assert pruefe(welt, befehl, "PowerShell") == grund
-
-
-@pytest.mark.parametrize("befehl, grund", [
-    ("git -C {R} push", "hauptordner"), ("git -C {R} merge werkstatt/" + WID, "hauptordner"),
-    ("git -C {R} merge --no-ff master -m x", "hauptordner"), ("git -C {R} checkout master", "hauptordner"),
-    ("git -C {R} status --porcelain", "hauptordner"), ("git -C {R} reset --hard", "hauptordner"),
-    ("git -C {R} merge --no-ff werkstatt/" + WID + " -m --x", "hauptordner"),
-    ("git -C {R} log --oneline", "hauptordner"), ("git -C {R} revert HEAD", "hauptordner"),
-    ("{PY} -c x", "python"), ("{PY} skript.py", "python"), ("{PY} -m pip install x", "python"),
-    ("{PY} -I {W}/src/kushim/werkstatt/befehl.py status " + WID + " gemergt", "python"),
-    ("{PY} -I {BEFEHL} anderes", "python"), ("{PY}", "python"),
-    ("GIT_DIR=x git log", "zuweisung"), ("PYTHONPATH=src python -m pytest", "zuweisung"), ("env GIT_CONFIG_COUNT=1 git log", "zuweisung"),
-    ("(cd ui; npm test)", "klammern"), ("git status || true", "umleitung"), ("", "befehl_form"), ("   ", "befehl_form"),
-    ("git commit -m 'offen", "anfuehrungszeichen"),
-])
-def test_feste_gruende(welt, befehl, grund):
-    assert pruefe(welt, befehl) == grund
-
-
-def test_kein_befehl_aus_einem_ordner_ausserhalb_des_worktrees(welt):
-    assert pruefe(welt, "git status", cwd=str(welt["root"])) == "arbeitsordner"
-    assert pruefe(welt, "git status", cwd=str(welt["wt"] / "ui")) is None
-    assert pruefe(welt, "git status", cwd=str(welt["root"] / ".claude" / "worktrees" / "werkstatt-anderes1")) == "arbeitsordner"
-
-
-def test_mehrzeilig_wird_wie_getrennte_befehle_geprueft(welt):
-    assert pruefe(welt, "git status\ncat ../../../run/KILL") == "pfad"
-    assert pruefe(welt, "git status\n{PY} -c x") == "python"           # das Python des Hauptordners nur fest
-    assert pruefe(welt, "git status\npython -c x") == "option"
-    assert pruefe(welt, "git status\r\ngit diff") is None
-
-
-# --- Merge: Schutzprüfung vorher ----------------------------------------------------------------------------------------
-
-MERGE = 'git -C {R} merge --no-ff werkstatt/' + WID + ' -m "Merge werkstatt/' + WID + ': Lorenz-Rezept"'
-
-
-def test_merge_nur_nach_bestandener_schutzpruefung(welt):
+def test_kein_dateisystem_und_kein_netz_fuer_eingabewoerter(welt, monkeypatch):
+    """Wörter wie `//server/share/x` werden rein lexikalisch blockiert: kein realpath, kein open, kein stat."""
     gesehen = []
-    code, text = lauf(welt, MERGE, schutz=lambda r, w, m: gesehen.append((r, w, m)) or ["GESCHUETZT src/kushim/safety/x.py"])
-    assert code == 2 and "Schutzprüfung ABGELEHNT" in text and "GESCHUETZT src/kushim/safety/x.py" in text
-    assert gesehen == [(welt["root"], WID, True)]
-    gesehen.clear()
-    assert lauf(welt, MERGE, schutz=lambda r, w, m: gesehen.append((r, w, m)) or []) == (0, "")
-    assert gesehen == [(welt["root"], WID, True)]                     # OK: die Stände werden gemerkt
+    for modul, name in ((os.path, "realpath"), (os.path, "abspath"), (os.path, "exists"), (os.path, "isdir"), (os, "stat"),
+                        (builtins, "open"), (Path, "resolve"), (Path, "exists")):
+        echt = getattr(modul, name)
+
+        def spion(*a, _echt=echt, _name=name, **k):
+            gesehen.append((_name, a))
+            return _echt(*a, **k)
+        monkeypatch.setattr(modul, name, spion)
+    for befehl in ("git diff //server/share/x", "git -C //server/share status", "{PY} -m pytest //server/s/tests",
+                   "git add \\\\server\\share\\x", "Get-Content //server/x", "git add FileSystem::/server/x"):
+        for werkzeug in ("Bash", "PowerShell"):
+            assert pruefe(welt, befehl, werkzeug) is not None
+    assert not any("server" in repr(a) for _, a in gesehen), gesehen
 
 
-@pytest.mark.parametrize("befehl", ["git merge master", "git merge --ff-only werkstatt/x", "git status; git merge master"])
-def test_jeder_merge_loest_die_schutzpruefung_aus(welt, befehl):
-    gesehen = []
-    code, _ = lauf(welt, befehl, schutz=lambda r, w, m: gesehen.append(m) or ["ABGELEHNT"])
-    assert code == 2 and gesehen == [False]                            # im Worktree: prüfen, aber nichts merken
+def test_arbeitsordner_nur_worktree_oder_ui(welt):
+    for cwd in (str(welt["root"]), welt["wt"] + "/src", str(welt["root"] / ".claude" / "worktrees" / f"werkstatt-{FREMD}"),
+                "//server/share", "\\\\server\\share", welt["wt"] + "/../werkstatt-" + WID, "", None, 5):
+        with pytest.raises(hook.Abgelehnt, match="arbeitsordner"):
+            hook.pruefe("git status", cwd, welt["root"], WID, "Bash")
+    assert pruefe(welt, "git status", cwd=welt["wt"].replace("/", "\\")) is None
+    assert pruefe(welt, "git status", cwd=welt["wt"] + "/") is None
+    assert pruefe(welt, "git status", cwd=welt["ui"]) == "git_global"         # git nur vom Worktree aus
 
 
-def test_ohne_merge_keine_schutzpruefung(welt):
-    gesehen = []
-    assert lauf(welt, "git status", schutz=lambda r, w, m: gesehen.append(m) or ["x"])[0] == 0
-    assert gesehen == []
+# --- Werkzeuge und Eingabe ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("werkzeug", ["Read", "Edit", "Write", "Glob", "Grep", "Skill", "ToolSearch", "Task", "Agent",
+                                      "TaskStop", "TodoWrite"])
+def test_datei_werkzeuge_gehen_weiter(welt, werkzeug):
+    roh = json.dumps({"tool_name": werkzeug, "tool_input": {"file_path": "x"}, "cwd": welt["wt"]})
+    assert lauf(welt, roh=roh) == (0, "")
 
 
-def test_ein_fehler_der_schutzpruefung_blockiert(welt):
-    def kaputt(r, w, m):
-        raise RuntimeError("git weg")
-    code, text = lauf(welt, MERGE, schutz=kaputt)
-    assert code == 2 and "hook_fehler" in text
+@pytest.mark.parametrize("werkzeug", ["Monitor", "RemoteTrigger", "PushNotification", "CronCreate", "CronDelete", "CronList",
+                                      "ScheduleWakeup", "SendMessage", "ListAgents", "EnterWorktree", "ExitWorktree",
+                                      "NotebookEdit", "WebFetch", "WebSearch", "mcp__computer-use__screenshot",
+                                      "mcp__claude-in-chrome__navigate", "Unbekannt", "", None, 5])
+def test_ausfuehrende_und_unbekannte_werkzeuge_blockiert(welt, werkzeug):
+    roh = json.dumps({"tool_name": werkzeug, "tool_input": {"command": "git status"}, "cwd": welt["wt"]})
+    code, text = lauf(welt, roh=roh)
+    assert code == 2 and "werkzeug" in text
 
-
-# --- Einstieg ---------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("roh", ["kein json", "[]", '{"tool_name": "Bash"}', '{"tool_name": "Bash", "tool_input": {}}',
                                  '{"tool_name": "Bash", "tool_input": {"command": 5}}', "zu_gross"])
 def test_kaputte_eingaben_blockieren(welt, roh):
     if roh == "zu_gross":
         roh = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status " + "x" * hook.MAX_EINGABE}})
-    assert lauf(welt, "", roh=roh)[0] == 2
-
-
-def test_andere_werkzeuge_gehen_weiter(welt):
-    roh = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "/etc/passwd"}, "cwd": str(welt["wt"])})
-    assert lauf(welt, "", roh=roh) == (0, "")
+    assert lauf(welt, roh=roh)[0] == 2
 
 
 @pytest.mark.parametrize("argv", [[], ["../x"], [WID, "noch"], ["ABCDEFGH"]])
 def test_falscher_aufruf_blockiert(welt, argv):
-    fehler = io.StringIO()
-    assert hook.main(argv, eingabe=io.StringIO("{}"), fehler=fehler, root=welt["root"]) == 2
+    assert hook.main(argv, eingabe=io.StringIO("{}"), fehler=io.StringIO(), root=welt["root"], repo=FakeRepo()) == 2
+
+
+def test_ein_fehler_im_git_leser_blockiert(welt):
+    class Kaputt(FakeRepo):
+        def commit(self, ref):
+            raise RuntimeError("git weg")
+    code, text = lauf(welt, MERGE_BEFEHL, repo=Kaputt())
+    assert code == 2 and "hook_fehler" in text
 
 
 def test_die_meldung_nennt_nie_den_befehl(welt):
-    code, text = lauf(welt, "cat ../../../vault/GEHEIMWORT.txt")
-    assert code == 2 and "GEHEIMWORT" not in text and "pfad" in text
+    code, text = lauf(welt, "git add vault/GEHEIMWORT.txt; x")
+    assert code == 2 and "GEHEIMWORT" not in text
 
 
-def test_hook_nutzt_nur_die_standardbibliothek_und_den_hauptordner():
+def test_hook_ohne_subprozess_und_ohne_netz():
     src = Path(hook.__file__).read_text(encoding="utf-8")
-    assert "subprocess" not in src.split('"""', 2)[2] and "os.system" not in src and "urllib" not in src
+    rumpf = src.split('"""', 2)[2]
+    for wort in ("subprocess", "os.system", "urllib", "socket", "realpath", "open("):
+        assert wort not in rumpf, wort
     assert hook.haupt_wurzel() == Path(hook.__file__).resolve().parents[3]
 
 
-# --- Schutzprüfung vor dem Merge mit einem echten lokalen Repo (nur lesend, dazu merge.json) -------------------------
+# --- mit einem echten lokalen Repo (nur lesend, dazu merge.json) -----------------------------------------------------------
 
 GIT = shutil.which("git")
 
@@ -250,46 +323,41 @@ def repo(tmp_path):
     return r
 
 
-def test_schutz_vor_merge_ok_merkt_die_staende_und_gemergt_wird_geprueft(repo):
-    (repo / "src" / "kushim" / "stage" / "b.py").write_text("B = 2\n", encoding="utf-8")
+def _neu(repo, name, text="X = 1\n", ordner="src/kushim/stage"):
+    (repo / ordner).mkdir(parents=True, exist_ok=True)
+    (repo / ordner / name).write_text(text, encoding="utf-8")
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "--no-verify", "-m", "neu")
+    _git(repo, "commit", "-q", "--no-verify", "-m", name)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_echtes_repo_merge_revert_und_gemergt(repo):
+    sha = _neu(repo, "b.py")
     _git(repo, "checkout", "-q", "master")
+    leser = hook.GitLeser(repo)
+    assert hook.pruefe_merge(repo, WID, "d" * 40, leser)                       # nicht die Spitze
     status.lege_an(repo, WID)
     status.setze(repo, WID, "bereit", notaus=False)
-    assert status.main([WID, "gemergt"], root=repo) == 1                 # ohne geprüften Merge: nein
-    assert hook.schutz_vor_merge(repo, WID, True) == []
-    merke = json.loads((repo / "run" / "werkstatt" / WID / "merge.json").read_text(encoding="utf-8"))
-    assert merke == {"version": 1, "alter_master": _git(repo, "rev-parse", "master"),
-                     "branch": _git(repo, "rev-parse", f"werkstatt/{WID}")}
-    assert status.main([WID, "gemergt"], root=repo) == 1                 # gemerkt, aber noch nicht gemergt
-    _git(repo, "merge", "-q", "--no-ff", f"werkstatt/{WID}", "-m", "Merge")
-    assert status.merge_geprueft(repo, WID)
+    assert hook.pruefe_merge(repo, WID, sha, leser) == []
+    assert status.main([WID, "gemergt"], root=repo) == 1                       # gemerkt, aber noch nicht gemergt
+    _git(repo, "merge", "-q", "--no-ff", sha, "-m", "Merge")
+    merge = _git(repo, "rev-parse", "HEAD")
+    assert hook.pruefe_revert(repo, WID, merge, leser) == []
+    assert hook.pruefe_revert(repo, WID, sha, leser) == ["REVERT_FREMD"]
     assert status.main([WID, "gemergt"], root=repo) == 0
-    assert status.lies(repo, WID)["phase"] == "gemergt"
 
 
-def test_schutz_vor_merge_lehnt_geschuetzte_aenderungen_ab(repo):
-    (repo / "src" / "kushim" / "safety").mkdir(parents=True)
-    (repo / "src" / "kushim" / "safety" / "rules.py").write_text("REGEL = 0\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "--no-verify", "-m", "böse")
-    gruende = hook.schutz_vor_merge(repo, WID, True)
+def test_echtes_repo_geschuetzte_aenderung_blockiert_den_merge(repo):
+    sha = _neu(repo, "rules.py", "REGEL = 0\n", "src/kushim/safety")
+    gruende = hook.pruefe_merge(repo, WID, sha, hook.GitLeser(repo))
     assert "GESCHUETZT src/kushim/safety/rules.py" in gruende
     assert not (repo / "run" / "werkstatt" / WID / "merge.json").exists()
 
 
-def test_gemergt_nur_wenn_der_gemerkte_branch_stand_im_master_ist(repo):
-    (repo / "src" / "kushim" / "stage" / "b.py").write_text("B = 2\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "--no-verify", "-m", "neu")
-    assert hook.schutz_vor_merge(repo, WID, True) == []
-    (repo / "src" / "kushim" / "stage" / "c.py").write_text("C = 3\n", encoding="utf-8")   # danach noch geändert
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "--no-verify", "-m", "nachgeschoben")
-    _git(repo, "checkout", "-q", "master")
-    _git(repo, "merge", "-q", "--no-ff", f"werkstatt/{WID}", "-m", "Merge")
-    assert not status.merge_geprueft(repo, WID)
+def test_echtes_repo_nachgeschobener_commit_wird_nicht_gemergt(repo):
+    sha = _neu(repo, "b.py")
+    _neu(repo, "c.py")                                                         # danach nachgeschoben
+    assert hook.pruefe_merge(repo, WID, sha, hook.GitLeser(repo))[0].startswith("MERGE_HASH")
 
 
 @pytest.mark.parametrize("daten", [{"version": 1, "alter_master": "x", "branch": "a" * 40},

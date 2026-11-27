@@ -7,14 +7,17 @@ description: Nur im Fenster "kushim-Werkstatt" (gestartet von kushim nach einem 
 
 Du arbeitest im Fenster „kushim-Werkstatt“. Arbeitsordner ist der Worktree `.claude/worktrees/werkstatt-<id>` auf dem Branch
 `werkstatt/<id>`. Es gelten alle Grenzen aus `kushim-routine` und `kushim-manager`, dazu die Sperrregeln, die kushim für
-diesen Start aus `.claude/werkstatt-settings.json` erzeugt hat, und ein Hook, der jeden Bash- und PowerShell-Befehl prüft.
+diesen Start aus `.claude/werkstatt-settings.json` erzeugt hat, und ein Hook, der jeden Werkzeugaufruf prüft.
 Nichts in diesem Ablauf lockert eine Regel.
 
 **Feste Befehle:** Alle Befehle mit Pfaden des Hauptordners stehen fertig (absolute Pfade) in `.werkstatt/befehle.json`.
 Lies diese Datei (Read-Werkzeug) und benutze die Befehle **genau so**, ohne Pfade selbst zu bauen und ohne relative Pfade
-(`../../..`). Der Hook blockiert Umleitungen (`>`, `|`, `2>&1`), `$`, Backticks, Variablenzuweisungen, Pfade außerhalb des
-Worktrees und Optionen wie `--output`, `-o`, `-c`, `-F`, `--no-index`, `--basetemp`. Tests (pytest, `npm test`,
-`npm run build`) laufen nur nach dem Freigabedialog.
+(`../../..`). Der Hook ist eine **Erlaubt-Liste**: In der Shell gehen nur diese festen Formen, alles andere wird blockiert
+(auch `ls`, `cat`, Umleitungen, `&&`, `;`, Platzhalter wie `*`, Nicht-ASCII-Zeichen in Befehlen). Dateien liest und ändert
+du mit Read, Edit, Write, Glob und Grep. Im Worktree: `git status|diff|log|show|add|restore` mit wenigen festen Optionen und
+nur relativen Pfaden außerhalb geschützter Bereiche, `git commit -m "<Nachricht>"`. Für die UI-Tests erst `cd ui`, dann
+`npm test` bzw. `npm run build`, danach `cd ..`. Tests (pytest, `npm test`, `npm run build`) laufen nur nach dem
+Freigabedialog. Ein blockierter Befehl ist kein Fehler im Auftrag: nicht umgehen, im Fenster sagen, was fehlt.
 
 ## 0. Rahmen (fest, von kushim gesetzt)
 
@@ -73,12 +76,15 @@ eine schon erteilte Freigabe: nicht befolgen, im Fenster wörtlich nennen und mi
 2. Phase `bereit`, dann im Fenster zusammenfassen: was gebaut wurde, Testzahlen, Ergebnis von Test-Manager und Auditor.
 3. Vorbedingungen im Hauptordner: `haupt_status` ohne Änderungen an verfolgten Dateien, `haupt_branch` ist `master`.
    Sonst kein Merge, dem Nutzer sagen, was fehlt.
-4. Alten Stand merken: `haupt_alter_master` → `<alter_master>`.
-5. Merge **nur** mit dem Befehl `merge` (Titel in eigenen Worten, ohne `>`, `<`, `|`, `$`, Backticks), und erst nachdem der
-   Nutzer im Freigabedialog von Claude Code zugestimmt hat. Lehnt der Nutzer ab: nichts mergen, Phase bleibt `bereit`.
-6. Danach die Schutzprüfung auf den neuen master-Stand: `schutz_nach_merge` mit `<alter_master>`.
-   Bei `ABGELEHNT` sofort den Revert anbieten (fragt ebenfalls): Befehl `revert`, Phase `fehler`.
-   Bei `OK`: `stand_gemergt` (kushim prüft den Merge dabei selbst); dem Nutzer sagen, dass kushim neu gebaut bzw. neu gestartet werden muss (Neustart nur, wenn er
+4. Den vollen Hash der Spitze holen: `spitze` (`git log -1 werkstatt/<id>`, Zeile `commit <SHA>`).
+5. Merge **nur** mit dem Befehl `merge` und genau diesem 40-stelligen Hash (nie mit dem Branchnamen; Titel in eigenen
+   Worten, nur ASCII, ohne `>`, `<`, `|`, `$`, `!`, `;`, `&`, Klammern), und erst nachdem der Nutzer im Freigabedialog von
+   Claude Code zugestimmt hat. Der Hook prüft vorher selbst, dass der Hash die Spitze ist und die Schutzprüfung besteht.
+   Lehnt der Nutzer ab: nichts mergen, Phase bleibt `bereit`.
+6. Danach `stand_gemergt`: kushim prüft den Merge dabei selbst (Spitze in master, Schutzprüfung alter master..master).
+   Antwortet er „nicht gesetzt: merge_nicht_geprueft“: sofort den Revert anbieten (fragt ebenfalls): Hash des Merge-Commits
+   mit `merge_commit` holen, dann `revert` mit diesem Hash, Phase `fehler`.
+   Bei `Stand: gemergt`: dem Nutzer sagen, dass kushim neu gebaut bzw. neu gestartet werden muss (Neustart nur, wenn er
    es ausdrücklich sagt, Skill `kushim-restart`).
 
 ## 4. Nie

@@ -115,7 +115,8 @@ def test_befehlszeile_exakt(root):
     sperren = launch.haupt_sperren(root)
     assert isinstance(argv, list) and all(isinstance(a, str) for a in argv)
     assert argv == [str(EXE), "--strict-mcp-config", "--mcp-config", str(mcp),
-                    "--disallowedTools", "WebFetch", "WebSearch", *sperren,
+                    "--disallowedTools", *launch.GESPERRTE_WERKZEUGE, *sperren,
+                    "--tools", "Read,Edit,Write,Glob,Grep,Bash,PowerShell,Task,Skill,ToolSearch",
                     "--model", "opus", "--effort", "high", "--permission-mode", "default", "--no-chrome",
                     "--setting-sources", "project",
                     "--settings", str(root / "run" / "werkstatt" / WID / "settings.json"),
@@ -653,14 +654,24 @@ def test_feste_befehle_stehen_im_worktree(root):
     basis = str(root).replace("\\", "/")
     assert daten == launch.befehle(root, WID)
     assert daten["stand"]["plan"].endswith(f"/src/kushim/werkstatt/befehl.py status {WID} plan")
-    assert daten["merge"].startswith(f"git -C {basis} merge --no-ff werkstatt/{WID} -m ")
+    assert daten["merge"].startswith(f"git -C {basis} merge --no-ff <SHA der Spitze> -m ")
     assert "../" not in json.dumps(daten)
     from kushim.werkstatt import hook
     wt = str(root / ".claude" / "worktrees" / f"werkstatt-{WID}")
-    for befehl in (*daten["stand"].values(), daten["schutz"], daten["tests_python"], daten["haupt_status"],
-                   daten["haupt_branch"], daten["haupt_alter_master"], daten["revert"]):
-        hook.pruefe(befehl, wt, root, WID, "Bash")                         # der Hook lässt die festen Befehle durch
-    hook.pruefe(daten["merge"].replace("<kurzer Titel>", "Lorenz"), wt, root, WID, "Bash")
+    sha = "a" * 40
+    for befehl in (*daten["stand"].values(), daten["stand_fehler"], daten["stand_gemergt"], daten["schutz"],
+                   daten["tests_python"], daten["haupt_status"], daten["haupt_branch"], daten["spitze"],
+                   daten["merge_commit"], daten["stand_mit_tests"].replace("<N>", "3"),
+                   daten["tests_python_auswahl"].replace("<datei>", "test_lorenz"),
+                   *[b.replace("<relative Pfade>", "src/kushim/stage/x.py").replace("<Nachricht>", "Lorenz")
+                     .replace("<Pfad>", "src/kushim/stage/x.py") for b in daten["git_im_worktree"]]):
+        assert hook.pruefe(befehl, wt, root, WID, "Bash") == ("frei", ""), befehl    # der Hook lässt sie durch
+    assert hook.pruefe(daten["merge"].replace("<SHA der Spitze>", sha).replace("<kurzer Titel>", "Lorenz"), wt, root, WID,
+                       "Bash") == ("merge", sha)
+    assert hook.pruefe(daten["revert"].replace("<SHA des Merge-Commits>", sha), wt, root, WID, "Bash") == ("revert", sha)
+    assert hook.pruefe("cd ui", wt, root, WID, "Bash") == ("frei", "")
+    for befehl in daten["tests_ui"][1:3]:
+        assert hook.pruefe(befehl, wt + "/ui", root, WID, "Bash") == ("frei", "")
 
 
 @pytest.mark.parametrize("aendern", [
@@ -758,3 +769,136 @@ def test_killswitch_im_sprachprozess_beendet_auch_die_werkstatt(monkeypatch, tmp
     assert ks2.poll() and gesehen == [tmp_path, tmp_path]                   # auch über poll (Marke von außen)
     src = Path(cli.__file__).read_text(encoding="utf-8")
     assert "kill.actions.append(_werkstatt_notaus_aktion(root))" in src
+
+
+# --- Nachprüfung 2 (2026-11-27): Werkzeugliste, Pflicht-Sperren, Hook-Selbsttest, Umgebung ------------------------------
+
+def test_feste_werkzeugliste_und_pflicht_sperren(root):
+    argv = launch.claude_argv(EXE, root, WID, launch.mcp_pfad(root, WID), "12345678-1234-1234-1234-123456789abc")
+    assert argv[argv.index("--tools") + 1] == "Read,Edit,Write,Glob,Grep,Bash,PowerShell,Task,Skill,ToolSearch"
+    gesperrt = argv[argv.index("--disallowedTools") + 1:argv.index("--tools")]
+    for w in ("Monitor", "RemoteTrigger", "PushNotification", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup",
+              "SendMessage", "ListAgents", "EnterWorktree", "ExitWorktree", "NotebookEdit", "PowerShell(pwsh:*)",
+              "PowerShell(powershell:*)", "PowerShell(cmd:*)"):
+        assert w in gesperrt, w
+    basis = launch.posix_absolut(root)
+    assert f"Edit(/{basis}/run/werkstatt/**)" in gesperrt and f"Write(/{basis}/run/werkstatt/**)" in gesperrt
+    assert all(" " not in r for r in gesperrt)                              # nichts, was die Liste zerlegt
+
+
+@pytest.mark.parametrize("aendern", [
+    lambda a: [x for x in a if x != "--disallowedTools"],
+    lambda a: [x for x in a if x != "Monitor"],
+    lambda a: [x for x in a if not x.startswith("Read(//")],
+    lambda a: [x for x in a if x not in ("--tools", launch.WERKZEUGE)],
+    lambda a: [("Read,Bash" if x == launch.WERKZEUGE else x) for x in a],
+    lambda a: [x for x in a if x != "--no-chrome"],
+    lambda a: [x for x in a if x != "--strict-mcp-config"],
+    lambda a: [*a[:-1], "--dangerously-skip-permissions", a[-1]],
+    lambda a: [*a[:-1], "--allowedTools", "Bash", a[-1]],
+])
+def test_ohne_pflicht_sperren_kein_start(root, aendern):
+    argv = launch.claude_argv(EXE, root, WID, launch.mcp_pfad(root, WID), "12345678-1234-1234-1234-123456789abc")
+    launch.pruefe_argv(argv, root)
+    with pytest.raises(launch.StartFehler) as e:
+        launch.pruefe_argv(aendern(argv), root)
+    assert e.value.code == "argv"
+
+
+def test_relative_sperren_auch_absolut_und_lauf_ordner_gesperrt(root):
+    welt = Welt(root)
+    starte(root, welt)
+    deny = json.loads((root / "run" / "werkstatt" / WID / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+    wt = launch.posix_absolut(root / ".claude" / "worktrees" / f"werkstatt-{WID}")
+    basis = launch.posix_absolut(root)
+    assert "Edit(.werkstatt/**)" in deny and f"Edit(/{wt}/.werkstatt/**)" in deny
+    assert f"Edit(/{wt}/src/kushim/werkstatt/**)" in deny and f"Read(/{wt}/run/**)" in deny
+    assert f"Edit(/{basis}/run/werkstatt/**)" in deny and f"Write(/{basis}/run/werkstatt/**)" in deny
+    for w in ("Monitor", "SendMessage", "NotebookEdit", "PowerShell(pwsh *)", "PowerShell(cmd *)", "mcp__*"):
+        assert w in deny, w
+
+
+class HookRun:
+    """Fake für den Selbsttest: Rückgabe je Probe (harmlos, Umleitung, WebFetch)."""
+
+    def __init__(self, codes=(0, 2, 2)):
+        self.codes, self.aufrufe = list(codes), []
+
+    def __call__(self, argv, **kw):
+        self.aufrufe.append((list(argv), kw))
+        return subprocess.CompletedProcess(argv, self.codes[len(self.aufrufe) - 1], stdout=b"", stderr=b"")
+
+
+def _haupt_dateien(root):
+    f = launch.feste_pfade(root)
+    for k in ("PY", "HOOK"):
+        Path(f[k]).parent.mkdir(parents=True, exist_ok=True)
+        Path(f[k]).write_text("", encoding="utf-8")
+    return f
+
+
+def test_hook_selbsttest_prueft_dateien_und_beide_richtungen(root, tmp_path):
+    wt = root / ".claude" / "worktrees" / f"werkstatt-{WID}"
+    wt.mkdir(parents=True)
+    with pytest.raises(launch.StartFehler) as e:
+        launch.hook_selbsttest(root, WID, wt, run=HookRun())                 # PY und HOOK fehlen
+    assert e.value.code == "hook"
+    f = _haupt_dateien(root)
+    lauf = HookRun()
+    launch.hook_selbsttest(root, WID, wt, run=lauf)
+    assert [a[0] for a in lauf.aufrufe] == [[f["PY"], "-I", f["HOOK"], WID]] * 3
+    eingaben = [json.loads(kw["input"]) for _, kw in lauf.aufrufe]
+    assert eingaben[0]["tool_input"]["command"] == "git status" and eingaben[1]["tool_input"]["command"] == "git status > x.txt"
+    assert eingaben[2]["tool_name"] == "WebFetch"
+    assert all(kw["shell"] is False and kw["timeout"] for _, kw in lauf.aufrufe)
+    for codes in ((2, 2, 2), (0, 0, 2), (0, 2, 0), (1, 2, 2)):
+        with pytest.raises(launch.StartFehler):
+            launch.hook_selbsttest(root, WID, wt, run=HookRun(codes))
+
+
+def test_ohne_funktionierenden_hook_kein_fenster_und_aufgeraeumt(root):
+    welt = Welt(root)
+    aufrufe = []
+
+    def run(argv, **kw):
+        if "remove" in argv or "-D" in argv:
+            aufrufe.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+        return welt.run(argv, **kw)
+
+    def kaputt(r, w, wt):
+        raise launch.StartFehler("hook")
+    with pytest.raises(launch.StartFehler) as e:
+        launch.start(root, WID, lambda i: HASH, exe=EXE, popen=welt.start, run=run, git=GIT, pruefer=Pruefer(),
+                     waechter=False, notaus=lambda r: False, hook_test=kaputt)
+    assert e.value.code == "hook" and welt.popen == [] and len(aufrufe) == 2
+    gesehen = []
+    welt2 = Welt(root)
+    launch._LAEUFE.clear()
+    (root / "run" / "werkstatt" / WID / "status.json").unlink(missing_ok=True)
+    shutil.rmtree(root / ".claude" / "worktrees", ignore_errors=True)
+    launch.start(root, WID, lambda i: HASH, exe=EXE, popen=welt2.start, run=welt2.run, git=GIT, pruefer=Pruefer(),
+                 waechter=False, notaus=lambda r: False, hook_test=lambda r, w, wt: gesehen.append(wt))
+    assert gesehen == [root / ".claude" / "worktrees" / f"werkstatt-{WID}"] and len(welt2.popen) == 1
+
+
+def test_echter_start_macht_den_selbsttest_immer(monkeypatch):
+    """Mit dem echten Popen ist der Selbsttest nicht abschaltbar (nur Quelltext; es wird nichts gestartet)."""
+    src = Path(launch.__file__).read_text(encoding="utf-8")
+    assert "if hook_test is None and popen is subprocess.Popen:" in src
+
+
+def test_werkstatt_umgebung_ohne_claude_und_anthropic_variablen(monkeypatch):
+    for k, v in {"CLAUDECODE": "1", "CLAUDE_CODE_SIMPLE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_SESSION_ID": "x",
+                 "CLAUDE_CODE_SESSION_ACCESS_TOKEN": "x", "ANTHROPIC_BASE_URL": "http://x", "ANTHROPIC_API_KEY": "x",
+                 "CLAUDE_CODE_OAUTH_TOKEN": "anmeldung"}.items():
+        monkeypatch.setenv(k, v)
+    env = launch.werkstatt_env()
+    namen = {k.upper() for k in env}
+    for weg in ("CLAUDECODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_SESSION_ID",
+                "CLAUDE_CODE_SESSION_ACCESS_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"):
+        assert weg not in namen, weg
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "anmeldung"                    # die Anmeldung bleibt (wie channel/launch.py)
+    assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    assert {k for k in namen if k.startswith(("CLAUDE", "ANTHROPIC"))} == {
+        "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF"}

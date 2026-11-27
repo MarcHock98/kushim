@@ -48,7 +48,13 @@ WORKTREES = Path(".claude") / "worktrees"
 SKILL = "kushim-werkstatt"
 MODEL, EFFORT, PERMISSION_MODE = "opus", "high", "default"
 SETTING_SOURCES = "project"                 # nur .claude/settings.json des Worktrees; nicht user, nicht local
-GESPERRTE_WERKZEUGE = ("WebFetch", "WebSearch")
+GESPERRTE_WERKZEUGE = ("WebFetch", "WebSearch", "Monitor", "RemoteTrigger", "PushNotification", "CronCreate", "CronDelete",
+                       "CronList", "ScheduleWakeup", "SendMessage", "ListAgents", "EnterWorktree", "ExitWorktree",
+                       "NotebookEdit", "PowerShell(pwsh:*)", "PowerShell(powershell:*)", "PowerShell(cmd:*)",
+                       "PowerShell(cmd.exe:*)", "Bash(pwsh:*)", "Bash(powershell:*)", "Bash(cmd:*)", "Bash(cmd.exe:*)")
+# Feste Werkzeugliste (`--tools`, laut `claude --help`: "Built-in tools to make available"); alles andere gibt es nicht.
+WERKZEUGE = "Read,Edit,Write,Glob,Grep,Bash,PowerShell,Task,Skill,ToolSearch"
+HOOK_TEST_TIMEOUT_S = 30
 LEERE_MCP = {"mcpServers": {}}
 CREATE_NEW_CONSOLE = 0x00000010
 MASTER = "master"
@@ -73,7 +79,8 @@ _REGEL_PFAD = re.compile(r"[A-Za-z0-9._/\-]+")
 # Nie in der Befehlszeile der Werkstatt (geprüft in den Tests).
 FORBIDDEN_FLAGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions",
                    "acceptEdits", "dontAsk", "auto", "--chrome", "--remote-control", "--plugin-url", "--add-dir",
-                   "--dangerously-load-development-channels", "--bg", "--background", "--cloud", "--tools")
+                   "--dangerously-load-development-channels", "--bg", "--background", "--cloud", "--allowedTools",
+                   "--allowed-tools")
 # Feste Sperren für den Hauptordner (absolute Pfade; die Werkstatt arbeitet nur im Worktree darunter).
 HAUPT_LESEN_GESPERRT = ("run/**", "vault/**", "voice-data/**", "models/**", "config.toml", "wakewords.toml",
                         ".claude/settings.local.json")
@@ -193,6 +200,7 @@ def haupt_sperren(root: Path) -> list[str]:
     for laufwerk in ({basis, basis[:2].upper() + basis[2:]} if re.match(r"^/[a-z]/", basis) else {basis}):
         regeln += [f"Read(/{laufwerk}/{p})" for p in HAUPT_LESEN_GESPERRT]
         regeln += [f"Edit(/{laufwerk}/{p})" for p in HAUPT_AENDERN_GESPERRT]
+        regeln += [f"{w}(/{laufwerk}/run/werkstatt/**)" for w in ("Edit", "Write")]   # auch die Lauf-Einstellungen
     return sorted(set(regeln))
 
 
@@ -325,9 +333,10 @@ def claude_argv(exe: Path, root: Path, wid: str, mcp: Path, sitzung: str, settin
     if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", sitzung):
         raise StartFehler("sitzung")
     gesperrt = [*GESPERRTE_WERKZEUGE, *haupt_sperren(root)]
-    return [str(exe),
+    argv = [str(exe),
             "--strict-mcp-config", "--mcp-config", str(mcp),
             "--disallowedTools", *gesperrt,
+            "--tools", WERKZEUGE,
             "--model", MODEL, "--effort", EFFORT,
             "--permission-mode", PERMISSION_MODE,
             "--no-chrome",
@@ -335,6 +344,29 @@ def claude_argv(exe: Path, root: Path, wid: str, mcp: Path, sitzung: str, settin
             "--settings", str(settings or settings_lauf_pfad(root, wid)),
             "--session-id", sitzung,
             f"/{SKILL} {wid}"]
+    pruefe_argv(argv, root)
+    return argv
+
+
+def pruefe_argv(argv: list[str], root: Path) -> None:
+    """Ohne `--disallowedTools` (mit allen Pflicht-Sperren und den absoluten Sperren des Hauptordners), ohne die feste
+    Werkzeugliste, ohne leere MCP-Konfiguration oder mit einer verbotenen Option: kein Start (StartFehler "argv")."""
+    try:
+        if argv.count("--disallowedTools") != 1 or argv.count("--tools") != 1:
+            raise StartFehler("argv")
+        a = argv.index("--disallowedTools") + 1
+        b = a
+        while b < len(argv) and not argv[b].startswith("--"):
+            b += 1
+        gesperrt = set(argv[a:b])
+        if not (set(GESPERRTE_WERKZEUGE) | set(haupt_sperren(root))) <= gesperrt:
+            raise StartFehler("argv")
+        if argv[argv.index("--tools") + 1] != WERKZEUGE or "--strict-mcp-config" not in argv or "--no-chrome" not in argv:
+            raise StartFehler("argv")
+        if any(f in argv for f in FORBIDDEN_FLAGS):
+            raise StartFehler("argv")
+    except ValueError:
+        raise StartFehler("argv") from None
 
 
 def sichtbar(argv: list[str]) -> list[str]:
@@ -356,7 +388,16 @@ def cmd_exe() -> str:
 
 def werkstatt_env(base: dict[str, str] | None = None) -> dict[str, str]:
     from ..channel.launch import claude_env
-    env = {k: v for k, v in claude_env(base).items() if not k.upper().startswith("GIT_")}
+    def weg(name: str) -> bool:
+        n = name.upper()
+        if n == "CLAUDE_CODE_OAUTH_TOKEN":               # die Anmeldung der CLI (wie channel/launch.py, claude_cli.base)
+            return False
+        return n.startswith(("GIT_", "CLAUDE", "ANTHROPIC_")) or ("CLAUDE" in n and "SESSION" in n)
+    env = {k: v for k, v in claude_env(base).items() if not weg(k)}
+    # CLAUDECODE, CLAUDE_CODE_SIMPLE, CLAUDE_CODE_ENTRYPOINT, Sitzungs-Variablen der startenden Sitzung: weg. Gesetzt
+    # bleiben nur die zwei Schalter von claude_env (ohne Telemetrie).
+    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    env["CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF"] = "1"
     env["PYTHONPATH"] = "src"                    # Tests im Worktree prüfen den Code des Worktrees
     env["npm_config_offline"] = "true"           # npm geht nie ins Netz (auch nicht über npx)
     env["npm_config_yes"] = "false"              # npx installiert nie nach
@@ -381,7 +422,7 @@ def pruefe_settings(root: Path) -> Path:
         raise StartFehler("settings")
     try:
         hook = data["hooks"]["PreToolUse"][0]
-        if hook["matcher"] != "Bash|PowerShell" or hook["hooks"][0]["command"] != "{{PY}} -I {{HOOK}} {{ID}}":
+        if hook["matcher"] != "*" or hook["hooks"][0]["command"] != "{{PY}} -I {{HOOK}} {{ID}}":
             raise StartFehler("settings")
     except (KeyError, IndexError, TypeError):
         raise StartFehler("settings") from None
@@ -410,11 +451,13 @@ def erzeuge_settings(root: Path, wid: str, worktree: Path | None = None) -> Path
     deny: list[str] = []
     for r in perm["deny"]:
         deny.append(r)
-        m = re.fullmatch(r"(Read|Edit)\(/([^/].*)\)", r)
-        if m:
+        m = re.fullmatch(r"(Read|Edit|Write)\(/([^/].*)\)", r) or re.fullmatch(r"(Read|Edit|Write)\(([A-Za-z0-9_.][^)]*)\)", r)
+        if m:                                            # /pfad und pfad (ab Worktree) zusätzlich absolut auf den Worktree
             deny.append(f"{m.group(1)}(/{wt}/{m.group(2)})")
         if "../../.." in r:                              # Sperren für den Hauptordner zusätzlich mit absolutem Pfad
             deny.append(r.replace("../../..", werte["ROOT"]))
+    basis = posix_absolut(root)
+    deny += [f"{w}(/{basis}/run/werkstatt/**)" for w in ("Edit", "Write")]   # Lauf-Einstellungen nie änderbar
     deny = list(dict.fromkeys(deny))
     hooks = json.loads(_setze_ein(json.dumps(vorlage["hooks"]), {k: v.replace("\\", "/") for k, v in werte.items()}))
     daten = {**vorlage, "permissions": {**perm, "allow": allow, "deny": deny}, "hooks": hooks}
@@ -435,20 +478,24 @@ def befehle(root: Path, wid: str) -> dict[str, Any]:
     f = feste_pfade(root)
     stand = f"{f['PY']} -I {f['BEFEHL']} status {wid}"
     return {
-        "hinweis": "Nur diese Befehle genau so benutzen (absolute Pfade, Code des Hauptordners). Alles andere fragt.",
+        "hinweis": ("Nur diese Befehle genau so benutzen (absolute Pfade, Code des Hauptordners). Alles andere blockiert der "
+                    "Hook. Platzhalter in <> selbst einsetzen (SHA: voller 40-stelliger Hash)."),
         "stand": {ph: f"{stand} {ph}" for ph in STAND_PHASEN},
         "stand_mit_tests": f"{stand} tests --bestanden <N> --fehlgeschlagen <N>",
         "stand_fehler": f"{stand} fehler",
         "stand_gemergt": f"{stand} gemergt",
         "schutz": f"{f['PY']} -I {f['BEFEHL']} schutz master werkstatt/{wid}",
-        "schutz_nach_merge": f"{f['PY']} -I {f['BEFEHL']} schutz <alter_master> master",
         "tests_python": f"{f['PY']} -m pytest -q",
-        "tests_ui": ["cd ui", "npm test", "npm run build"],
+        "tests_python_auswahl": f"{f['PY']} -m pytest -q tests/<datei>.py",
+        "tests_ui": ["cd ui", "npm test", "npm run build", "cd .."],
+        "git_im_worktree": ["git status", "git diff --stat", "git diff --cached", "git log --oneline -20",
+                            "git add <relative Pfade>", 'git commit -m "<Nachricht>"', "git restore --staged <Pfad>"],
         "haupt_status": f"git -C {f['ROOT']} status",
         "haupt_branch": f"git -C {f['ROOT']} branch --show-current",
-        "haupt_alter_master": f"git -C {f['ROOT']} log -1 --format=%H master",
-        "merge": f'git -C {f["ROOT"]} merge --no-ff werkstatt/{wid} -m "Merge werkstatt/{wid}: <kurzer Titel>"',
-        "revert": f"git -C {f['ROOT']} revert --no-edit -m 1 HEAD",
+        "spitze": f"git log -1 werkstatt/{wid}",
+        "merge": f'git -C {f["ROOT"]} merge --no-ff <SHA der Spitze> -m "Merge werkstatt/{wid}: <kurzer Titel>"',
+        "merge_commit": "git log -1 master",
+        "revert": f"git -C {f['ROOT']} revert --no-edit -m 1 <SHA des Merge-Commits>",
     }
 
 
@@ -458,6 +505,26 @@ def schreibe_befehle(worktree: Path, root: Path, wid: str) -> Path:
     ziel = ordner / BEFEHLE_DATEI
     ziel.write_text(json.dumps(befehle(root, wid), ensure_ascii=True, indent=2), encoding="utf-8")
     return ziel
+
+
+def hook_selbsttest(root: Path, wid: str, worktree: Path, run: Callable[..., Any] = subprocess.run) -> None:
+    """Vor dem Start: Python und Hook des Hauptordners müssen da sein; eine harmlose Eingabe muss 0 ergeben, eine verbotene 2.
+    Sonst StartFehler "hook" (fail-closed)."""
+    f = feste_pfade(root)
+    if not (Path(f["PY"]).is_file() and Path(f["HOOK"]).is_file()):
+        raise StartFehler("hook")
+    wt = str(Path(worktree))
+    proben = ((json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": wt}), 0),
+              (json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status > x.txt"}, "cwd": wt}), 2),
+              (json.dumps({"tool_name": "WebFetch", "tool_input": {"url": "x"}, "cwd": wt}), 2))
+    for eingabe, erwartet in proben:
+        try:
+            r = run([f["PY"], "-I", f["HOOK"], pruefe_id(wid)], input=eingabe.encode("utf-8"), capture_output=True,
+                    timeout=HOOK_TEST_TIMEOUT_S, check=False, shell=False, cwd=wt, env=werkstatt_env(), **hidden())
+        except (OSError, subprocess.SubprocessError):
+            raise StartFehler("hook") from None
+        if getattr(r, "returncode", None) != erwartet:
+            raise StartFehler("hook")
 
 
 def raeume_auf(root: Path, wid: str, run: Callable[..., Any] = subprocess.run, git: str | None = None) -> None:
@@ -600,20 +667,25 @@ def laeuft(wid: str) -> bool:
 def start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None, *, exe: Path | None = None,
           popen: Callable[..., Any] = subprocess.Popen, run: Callable[..., Any] = subprocess.run, pruefer: Any = None,
           git: str | None = None, waechter: bool = True, notaus: Callable[[Path], bool] = _notaus,
-          info: Callable[[int], tuple[str, int] | None] | None = None) -> Lauf:
+          info: Callable[[int], tuple[str, int] | None] | None = None,
+          hook_test: Callable[[Path, str, Path], None] | None = None) -> Lauf:
     """Startet das Werkstatt-Fenster für einen angenommenen Auftrag. StartFehler mit festem Code, wenn nicht.
     `info`: liest Name und Startzeit des Fensterprozesses für `pid.json`. Ohne Angabe nur beim echten `subprocess.Popen`
     (`prozess_info`); mit einem Ersatz-Popen ohne `info` entsteht keine pid.json."""
     if info is None and popen is subprocess.Popen:
         info = prozess_info
+    if hook_test is None and popen is subprocess.Popen:     # im echten Start immer; Tests setzen einen Ersatz
+        def hook_test(r: Path, w: str, wt: Path) -> None:
+            hook_selbsttest(r, w, wt, run)
     with _START_LOCK:
         return _start(root, wid, angenommen, exe=exe, popen=popen, run=run, pruefer=pruefer, git=git, waechter=waechter,
-                      notaus=notaus, info=info)
+                      notaus=notaus, info=info, hook_test=hook_test)
 
 
 def _start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None, *, exe: Path | None,
            popen: Callable[..., Any], run: Callable[..., Any], pruefer: Any, git: str | None, waechter: bool,
-           notaus: Callable[[Path], bool], info: Callable[[int], tuple[str, int] | None] | None = None) -> Lauf:
+           notaus: Callable[[Path], bool], info: Callable[[int], tuple[str, int] | None] | None = None,
+           hook_test: Callable[[Path, str, Path], None] | None = None) -> Lauf:
     root = Path(root).resolve()
     wid = pruefe_id(wid)
     if notaus(root):
@@ -642,6 +714,12 @@ def _start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None,
     except (OSError, ValueError, StartFehler):
         raeume_auf(root, wid, run, git)
         raise StartFehler("settings") from None
+    if hook_test is not None:
+        try:
+            hook_test(root, wid, ziel)                       # fail-closed: ohne funktionierenden Hook kein Fenster
+        except Exception:                                # noqa: BLE001
+            raeume_auf(root, wid, run, git)
+            raise StartFehler("hook") from None
     schreibe_mcp_leer(root, wid)
     abbruch_pfad(root, wid).unlink(missing_ok=True)
     pid_pfad(root, wid).unlink(missing_ok=True)

@@ -1,24 +1,33 @@
-"""PreToolUse-Hook der Werkstatt: prüft JEDEN Bash- und PowerShell-Befehl im Fenster „kushim-Werkstatt“, bevor er läuft.
+"""PreToolUse-Hook der Werkstatt: eine strenge ERLAUBT-Liste für jeden Werkzeugaufruf im Fenster „kushim-Werkstatt“.
 
 Eingetragen in die pro Start erzeugte `run/werkstatt/<id>/settings.json` (Vorlage `.claude/werkstatt-settings.json`):
-    {"hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell",
-                               "hooks": [{"type": "command", "command": "<root>/.venv/Scripts/python.exe -I <root>/src/kushim/werkstatt/hook.py <id>"}]}]}}
+    {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command",
+        "command": "<root>/.venv/Scripts/python.exe -I <root>/src/kushim/werkstatt/hook.py <id>"}]}]}}
 Claude Code gibt die Anfrage als JSON auf stdin (`tool_name`, `tool_input.command`, `cwd`). Rückgabe 0: weiter wie sonst
-(die Freigaberegeln und der Freigabedialog entscheiden). Rückgabe 2: der Befehl wird blockiert, stderr geht an Claude.
-Läuft nur lokal, nur mit der Standardbibliothek und dem Code des HAUPTordners (absoluter Pfad, `python -I`: kein PYTHONPATH,
-kein Benutzer-site, kein aktueller Ordner). Liegt unter `src/kushim/werkstatt/` (geschützt). Im Zweifel: blockieren.
+(Freigaberegeln und Freigabedialog entscheiden; Tests fragen immer). Rückgabe 2: blockiert, stderr geht an Claude.
+Fail-closed: alles, was nicht GENAU einer Form unten entspricht, und jeder Fehler ergibt 2. Nur Standardbibliothek und der
+Code des HAUPTordners (absoluter Pfad, `python -I`). Eingabewörter werden rein lexikalisch geprüft: kein `realpath`, kein
+`open`, kein Dateisystem- oder Netzzugriff mit Text aus der Eingabe. Liegt unter `src/kushim/werkstatt/` (geschützt).
 
-Abgelehnt wird, wenn
-- eine Umleitung, Pipe oder ein Unterbefehl vorkommt (`>`, `<`, `|`, `` ` ``, `$`), auch in Anführungszeichen, oder Klammern;
-- eine Option nach `--output`/`--outp…`, `-o`, `--no-index`, `-F`, `--file`, `--template`, `--pathspec-from-file`,
-  `--basetemp`, `--junitxml`, `--log-file`, `--cache-dir`, `-c` oder `--config` aussieht (lange Optionen auch abgekürzt
-  bzw. verlängert, kurze auch in Gruppen wie `-qo`), oder eine Variablenzuweisung `NAME=…`;
-- ein Pfad außerhalb des Worktrees angesprochen wird (absolut, `..`, `~`), außer genau in den festen Befehlen von kushim:
-  `git -C <root> status | branch --show-current | log -1 --format=%H master | merge --no-ff werkstatt/<id> -m <Text> |
-  revert --no-edit -m 1 HEAD`, `<python des Hauptordners> -m pytest …` und `<python> -I <root>/src/kushim/werkstatt/befehl.py
-  status|schutz …`.
-Vor jedem Befehl mit `merge` läuft die Schutzprüfung `master..werkstatt/<id>` (Code des Hauptordners); bei ABGELEHNT wird
-blockiert. Bei OK merkt sich kushim die Stände in `run/werkstatt/<id>/merge.json` (für die Prüfung von „gemergt“).
+Werkzeuge: Read, Edit, Write, Glob, Grep, Skill, ToolSearch, Task/Agent, TaskStop, TodoWrite, AskUserQuestion,
+ReportFindings gehen weiter (die Sperrregeln gelten); Bash und PowerShell nur nach der Liste unten; jedes andere: 2.
+
+Vorprüfung jedes Befehls: nur druckbares ASCII, keines von `{ } [ ] ( ) $ ` | < > ; & * ? ~ % !`, kein `::`, unter Bash
+kein `\\`; kein Wort beginnt mit `//`, keines trägt ein Provider-Präfix (`Env:`, `FileSystem:` …).
+
+Erlaubte Formen (Wörter wie mit shlex zerlegt; <ROOT>, <PY>, <BEFEHL> genau die absoluten Pfade des Hauptordners):
+ 1. im Worktree: `git status|diff|log|show|add|restore …` mit festen Optionen je Unterbefehl und nur rein relativen Pfaden
+    außerhalb geschützter Bereiche; `git commit -m <Text>`; `git switch werkstatt/<id>`; `git branch --show-current`.
+    Keine globalen git-Optionen vor dem Unterbefehl.
+ 2. `git -C <ROOT> status`, `git -C <ROOT> branch --show-current`.
+ 3. `git -C <ROOT> merge --no-ff <SHA> -m <Text>`: SHA (40 Zeichen) = aktuelle Spitze von werkstatt/<id> und die
+    Schutzprüfung master..SHA ist OK (prüft der Hook selbst, merkt sich die Stände in merge.json).
+ 4. `git -C <ROOT> revert --no-edit -m 1 <SHA>`: SHA ist genau der Merge aus merge.json (Eltern = alter master, Branch).
+ 5. `<PY> -m pytest [-q] [-x] [tests/…]`.
+ 6. im Ordner `ui`: `npm test`, `npm run build`.
+ 7. `<PY> -I <BEFEHL> status <id> <phase> [--bestanden N --fehlgeschlagen N]`, `<PY> -I <BEFEHL> schutz master werkstatt/<id>`
+    (nur die eigene id).
+ 8. `cd ui` im Worktree, `cd ..` in `ui` (der Arbeitsordner für 6).
 """
 from __future__ import annotations
 
@@ -28,214 +37,260 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import Any, TextIO
 
 if __package__ in (None, ""):                       # als Skript (`python -I …/hook.py`): Paket aus dem Hauptordner laden
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from kushim.werkstatt import schutz as _schutz      # noqa: E402
+from kushim.werkstatt import status as _status      # noqa: E402
+
 ID = re.compile(r"[a-z0-9]{8,16}")
+SHA = re.compile(r"[0-9a-f]{40}")
 MAX_EINGABE = 1 << 20
-MAX_BEFEHL = 8192
-WERKZEUGE = ("Bash", "PowerShell")
-ZEICHEN = (">", "<", "|", "`", "$")                 # Umleitung, Pipe, Unterbefehl, Variablen
-LANG = ("output", "no-index", "file", "template", "pathspec-from-file", "basetemp", "junitxml", "log-file", "cache-dir",
-        "config")
-KURZ = frozenset("oFc")
-# PowerShell-Parameter (Groß geschrieben, mehrere Buchstaben): diese Namen und Abkürzungen davon sind verboten.
-PS_LANG = ("outfile", "filepath", "file", "command", "encodedcommand", "configurationname", "output")
-PS_BEFEHLE = frozenset({"invoke-expression", "iex", "start-process", "saps", "start", "invoke-command", "icm",
-                        "invoke-item", "ii", "new-psdrive", "set-alias", "new-alias"})
-TRENNER = frozenset({";", "&", "&&"})
-ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-LAUFWERK = re.compile(r"[A-Za-z]:")
-GIT = ("git", "git.exe")
+MAX_BEFEHL = 2000
+MAX_TEXT = 300
+SHELLS = ("Bash", "PowerShell")
+SICHER = frozenset({"Read", "Edit", "Write", "Glob", "Grep", "Skill", "ToolSearch", "Task", "Agent", "TaskStop", "TodoWrite",
+                    "AskUserQuestion", "ReportFindings"})
+VERBOTEN = frozenset("{}[]()$`|<>;&*?~%!")
+PROVIDER = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]+:")
+REL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-/]*")
+ZAHL = re.compile(r"[0-9]{1,7}")
+
+# Unterbefehl -> erlaubte Optionen (alles andere: blockiert)
+GIT_OPTIONEN = {
+    "status": frozenset({"--short", "-s"}),
+    "diff": frozenset({"--stat", "--name-only", "--name-status", "--cached"}),
+    "log": frozenset({"--oneline", "--stat"}),
+    "show": frozenset({"--stat", "--name-only", "--oneline"}),
+    "add": frozenset(),
+    "restore": frozenset({"--staged"}),
+}
+MIT_PFAD = frozenset({"add", "restore"})            # mindestens ein Pfad
 
 
 class Abgelehnt(Exception):
-    """Fester Grund (nie der Befehl selbst)."""
+    """Fester Grund (nie Text aus der Eingabe)."""
 
 
-# --- Pfade ----------------------------------------------------------------------------------------------------------
+# --- lexikalische Hilfen ------------------------------------------------------------------------------------------------
 
-def _windows_pfad(text: str) -> str:
-    """`/c/Users/x` (Git Bash) -> `C:/Users/x`; sonst unverändert."""
-    m = re.match(r"^/([A-Za-z])(/|$)", text)
-    return f"{m.group(1).upper()}:/{text[3:]}" if m and os.name == "nt" else text
-
-
-def _absolut(text: str, cwd: str) -> str:
-    p = _windows_pfad(text.replace("\\", "/"))
-    if p.startswith("~"):
-        p = os.path.expanduser(p)
-    p = p if os.path.isabs(p) or LAUFWERK.match(p) else os.path.join(cwd, p)
-    return os.path.normcase(os.path.realpath(os.path.abspath(p)))
+def norm(pfad: str) -> str:
+    """Rein lexikalisch: `\\` -> `/`, `/c/x` -> `c:/x`, doppelte `/` bleiben (und passen damit nie), ohne `/` am Ende, klein."""
+    s = pfad.replace("\\", "/")
+    m = re.match(r"^/([A-Za-z])(/|$)", s)
+    if m:
+        s = f"{m.group(1)}:/{s[3:]}"
+    return s.rstrip("/").lower()
 
 
-def _innerhalb(pfad: str, ordner: str) -> bool:
-    try:
-        return os.path.commonpath([pfad, ordner]) == ordner
-    except ValueError:                               # anderes Laufwerk
+def _haupt(root: Path) -> dict[str, Any]:
+    r = norm(str(root))
+    return {"root": r, "py": {f"{r}/.venv/scripts/python.exe", f"{r}/.venv/scripts/python", f"{r}/.venv/bin/python"},
+            "befehl": f"{r}/src/kushim/werkstatt/befehl.py", "wt": f"{r}/.claude/worktrees/werkstatt-"}
+
+
+def _rel_ok(pfad: str) -> bool:
+    """Rein relativ (kein `..`, kein Laufwerk, kein führendes `/` oder `-`), nicht in einem geschützten Bereich."""
+    if not REL.fullmatch(pfad) or "//" in pfad or ":" in pfad:
         return False
+    teile = [t for t in pfad.split("/") if t != ""]
+    if not teile or any(t in (".", "..") for t in teile):
+        return False
+    schluessel, auffaellig = _schutz._normiere(pfad.rstrip("/"))
+    return not auffaellig and not _schutz.ist_geschuetzt(schluessel)
 
 
-def _ist_pfadartig(text: str) -> bool:
-    return ("/" in text or "\\" in text or text.startswith("~") or text.startswith("..") or bool(LAUFWERK.match(text)))
+def _text_ok(text: str) -> bool:
+    return bool(text.strip()) and len(text) <= MAX_TEXT and not text.startswith("-")
 
 
-def _gleich(text: str, ziel: Path, cwd: str) -> bool:
-    return _ist_pfadartig(text) and _absolut(text, cwd) == os.path.normcase(os.path.realpath(str(ziel)))
-
-
-# --- Zerlegen -------------------------------------------------------------------------------------------------------
-
-def zerlege(befehl: str, werkzeug: str) -> list[list[str]]:
-    """Einfache Befehle (getrennt an `;`, `&`, `&&`, Zeilenumbrüchen) als Wortlisten. Wirft Abgelehnt."""
+def vorpruefung(befehl: Any, werkzeug: str) -> list[str]:
+    """Zeichen- und Wortprüfung, dann die Wörter. Wirft Abgelehnt."""
     if not isinstance(befehl, str) or not befehl.strip() or len(befehl) > MAX_BEFEHL:
         raise Abgelehnt("befehl_form")
-    if any(z in befehl for z in ZEICHEN):
-        raise Abgelehnt("umleitung")                 # >, >>, <, |, `, $( … ), $VAR – auch in Anführungszeichen
-    if any(ord(c) < 0x20 and c not in "\t\r\n" for c in befehl):
-        raise Abgelehnt("steuerzeichen")
-    text = befehl.replace("\r", "\n").replace("\n", " ; ")
-    if werkzeug == "PowerShell":
-        text = text.replace("\\", "/")               # in PowerShell ist `\` nur Pfadtrenner, kein Escape
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    if any(not 0x20 <= ord(c) <= 0x7E for c in befehl):
+        raise Abgelehnt("zeichen")                   # Nicht-ASCII (typografische Zeichen, Vollbreite), Steuerzeichen, Umbruch
+    if any(c in VERBOTEN for c in befehl) or "::" in befehl:
+        raise Abgelehnt("zeichen")
+    if "\\" in befehl:
+        if werkzeug != "PowerShell":
+            raise Abgelehnt("zeichen")               # unter Bash wäre `\` ein Escape
+        befehl = befehl.replace("\\", "/")           # unter PowerShell nur Pfadtrenner
+    lexer = shlex.shlex(befehl, posix=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
         woerter = list(lexer)
     except ValueError:
         raise Abgelehnt("anfuehrungszeichen") from None
-    befehle, aktuell = [], []
-    for w in woerter:
-        if w in TRENNER:
-            if aktuell:
-                befehle.append(aktuell)
-            aktuell = []
-            continue
-        if w and all(c in "();<>|&" for c in w):
-            raise Abgelehnt("klammern")              # Unterschalen, unbekannte Verknüpfungen
-        aktuell.append(w)
-    if aktuell:
-        befehle.append(aktuell)
-    if not befehle:
+    if not woerter:
         raise Abgelehnt("befehl_form")
-    return befehle
+    return woerter
 
 
-# --- Optionen -------------------------------------------------------------------------------------------------------
-
-def _lang_verboten(name: str, verboten: tuple[str, ...]) -> bool:
-    name = name.lower()
-    return bool(name) and any((len(name) >= 2 and v.startswith(name)) or name.startswith(v) for v in verboten)
-
-
-def pruefe_wort(wort: str, werkzeug: str) -> None:
-    """Optionen und Zuweisungen eines Wortes. Wirft Abgelehnt."""
-    if ZUWEISUNG.match(wort):
-        raise Abgelehnt("zuweisung")                 # NAME=wert (Umgebung, git-Konfiguration über GIT_CONFIG_*)
-    if wort.startswith("--"):
-        if _lang_verboten(wort[2:].split("=", 1)[0], LANG):
-            raise Abgelehnt("option")
-        return
-    if not wort.startswith("-") or len(wort) < 2:
-        return
-    koerper = wort[1:]
-    if werkzeug == "PowerShell" and len(koerper) >= 3 and koerper[0].isupper() and koerper.isalpha():
-        if _lang_verboten(koerper, PS_LANG):
-            raise Abgelehnt("option")
-        return
-    if not koerper[0].isalpha():
-        return                                       # -20, -1 …
-    gruppe = re.match(r"[A-Za-z]+", koerper).group(0)
-    if any(c in KURZ for c in gruppe):
-        raise Abgelehnt("option")                    # -o, -F, -c, auch in Gruppen (-qo) und mit angehängtem Wert (-ofile)
+def _wort_ok(wort: str) -> None:
+    """Für jedes Wort außer einem Nachrichtentext: kein `//` am Anfang, kein Provider-Präfix."""
+    if wort.startswith("//") or PROVIDER.match(wort):
+        raise Abgelehnt("wort")
 
 
-# --- Feste Befehle von kushim ------------------------------------------------------------------------------------------
+# --- Formen ---------------------------------------------------------------------------------------------------------
 
-def _python(root: Path) -> tuple[Path, ...]:
-    ordner = root / ".venv" / "Scripts"
-    return (ordner / "python.exe", ordner / "python", root / ".venv" / "bin" / "python")
-
-
-def befehl_pfad(root: Path) -> Path:
-    return root / "src" / "kushim" / "werkstatt" / "befehl.py"
-
-
-def _haupt_git(woerter: list[str], wid: str) -> bool:
-    """Feste Befehle im Hauptordner (nach `git -C <root>`)."""
-    rest = woerter[3:]
-    fest = (["status"], ["branch", "--show-current"], ["log", "-1", "--format=%H", "master"],
-            ["revert", "--no-edit", "-m", "1", "HEAD"])
-    if rest in fest:
-        return True
-    return (len(rest) == 5 and rest[:4] == ["merge", "--no-ff", f"werkstatt/{wid}", "-m"] and bool(rest[4].strip())
-            and not rest[4].startswith("-"))
-
-
-def pruefe_einfach(woerter: list[str], cwd: str, root: Path, wid: str, werkzeug: str) -> str:
-    """Prüft einen einfachen Befehl. Gibt die Art zurück ("haupt_merge", "haupt", "frei"). Wirft Abgelehnt."""
-    worktree = os.path.normcase(os.path.realpath(str(root / ".claude" / "worktrees" / f"werkstatt-{wid}")))
-    if woerter[0].lower() in PS_BEFEHLE:
-        raise Abgelehnt("befehl")
-    if woerter[0].lower() in GIT and len(woerter) >= 3 and woerter[1] == "-C" and _gleich(woerter[2], root, cwd):
-        if not _haupt_git(woerter, wid):
-            raise Abgelehnt("hauptordner")           # im Hauptordner nur die festen Befehle
-        return "haupt_merge" if woerter[3] == "merge" else "haupt"
-    pruefen = list(woerter)
-    if any(_gleich(woerter[0], p, cwd) for p in _python(root)):
-        if woerter[1:3] == ["-m", "pytest"]:
-            pruefen = woerter[3:]
-        elif len(woerter) >= 4 and woerter[1] == "-I" and _gleich(woerter[2], befehl_pfad(root), cwd) \
-                and woerter[3] in ("status", "schutz"):
-            pruefen = woerter[4:]
+def _git_worktree(w: list[str], wid: str) -> None:
+    sub, rest = w[1], w[2:]
+    for x in rest if sub not in ("commit",) else rest[:1]:
+        _wort_ok(x)
+    if sub == "commit":
+        if len(rest) == 2 and rest[0] == "-m" and _text_ok(rest[1]):
+            return
+        raise Abgelehnt("git_commit")
+    if sub == "switch":
+        if rest == [f"werkstatt/{wid}"]:
+            return
+        raise Abgelehnt("git_switch")
+    if sub == "branch":
+        if rest == ["--show-current"]:
+            return
+        raise Abgelehnt("git_branch")
+    if sub not in GIT_OPTIONEN:
+        raise Abgelehnt("git_unterbefehl")
+    pfade, nur_pfade, i = 0, False, 0
+    while i < len(rest):
+        x = rest[i]
+        if not nur_pfade and x == "--":
+            nur_pfade = True
+        elif not nur_pfade and x in GIT_OPTIONEN[sub]:
+            pass
+        elif not nur_pfade and sub == "log" and x == "-n" and i + 1 < len(rest) and ZAHL.fullmatch(rest[i + 1]):
+            i += 1
+        elif not nur_pfade and sub == "log" and re.fullmatch(r"-[0-9]{1,5}", x):
+            pass
+        elif not x.startswith("-") and _rel_ok(x):
+            pfade += 1
         else:
-            raise Abgelehnt("python")                # das Python des Hauptordners nur für pytest und die festen Befehle
-    for wort in pruefen:
-        pruefe_wort(wort, werkzeug)
-        for teil in (wort, wort.split("=", 1)[1] if "=" in wort else ""):
-            if teil and (_ist_pfadartig(teil) or teil == "..") and not _innerhalb(_absolut(teil, cwd), worktree):
-                raise Abgelehnt("pfad")              # außerhalb des Worktrees
-    return "frei"
+            raise Abgelehnt("git_argument")
+        i += 1
+    if sub in MIT_PFAD and pfade == 0:
+        raise Abgelehnt("git_argument")
 
 
-def pruefe(befehl: str, cwd: str, root: Path, wid: str, werkzeug: str) -> tuple[bool, bool]:
-    """(enthält merge, ist der feste Merge im Hauptordner). Wirft Abgelehnt."""
-    if not ID.fullmatch(wid) or werkzeug not in WERKZEUGE:
+def pruefe(befehl: Any, cwd: Any, root: Path, wid: str, werkzeug: str) -> tuple[str, str]:
+    """Gibt (art, sha) zurück: ("frei", ""), ("merge", sha) oder ("revert", sha). Wirft Abgelehnt."""
+    if not ID.fullmatch(wid) or werkzeug not in SHELLS:
         raise Abgelehnt("aufruf")
-    root = Path(root).resolve()
-    worktree = os.path.normcase(os.path.realpath(str(root / ".claude" / "worktrees" / f"werkstatt-{wid}")))
-    if not isinstance(cwd, str) or not cwd or not _innerhalb(_absolut(cwd, worktree), worktree):
+    h = _haupt(root)
+    wt = h["wt"] + wid
+    if not isinstance(cwd, str) or not cwd or cwd.startswith(("//", "\\\\")) or any(not 0x20 <= ord(c) <= 0x7E for c in cwd):
         raise Abgelehnt("arbeitsordner")
-    cwd = _absolut(cwd, worktree)
-    merge = haupt_merge = False
-    for woerter in zerlege(befehl, werkzeug):
-        art = pruefe_einfach(woerter, cwd, root, wid, werkzeug)
-        if any(w.lower() == "merge" for w in woerter):
-            merge = True
-            haupt_merge = haupt_merge or art == "haupt_merge"
-    return merge, haupt_merge
+    ort = norm(cwd)
+    if ort not in (wt, wt + "/ui"):
+        raise Abgelehnt("arbeitsordner")
+    w = vorpruefung(befehl, werkzeug)
+    kopf = w[0].lower() if not w[0].startswith("//") else ""
+
+    if kopf in ("git", "git.exe"):
+        if len(w) >= 4 and w[1] == "-C":
+            _wort_ok(w[2])
+            if norm(w[2]) != h["root"]:
+                raise Abgelehnt("git_ordner")
+            rest = w[3:]
+            if rest in (["status"], ["branch", "--show-current"]):
+                return "frei", ""
+            if len(rest) == 5 and rest[:2] == ["merge", "--no-ff"] and SHA.fullmatch(rest[2]) and rest[3] == "-m" \
+                    and _text_ok(rest[4]):
+                return "merge", rest[2]
+            if len(rest) == 5 and rest[:4] == ["revert", "--no-edit", "-m", "1"] and SHA.fullmatch(rest[4]):
+                return "revert", rest[4]
+            raise Abgelehnt("hauptordner")
+        if ort != wt or len(w) < 2 or w[1].startswith("-"):
+            raise Abgelehnt("git_global")            # keine globalen Optionen (-P, -c, --no-pager …)
+        _git_worktree(w, wid)
+        return "frei", ""
+
+    if kopf == "npm":
+        if ort == wt + "/ui" and w[1:] in (["test"], ["run", "build"]):
+            return "frei", ""
+        raise Abgelehnt("npm")
+
+    if kopf == "cd":
+        if (ort == wt and w[1:] == ["ui"]) or (ort == wt + "/ui" and w[1:] == [".."]):
+            return "frei", ""
+        raise Abgelehnt("cd")
+
+    for x in w:
+        _wort_ok(x)
+    if norm(w[0]) in h["py"]:
+        if ort != wt:
+            raise Abgelehnt("arbeitsordner")
+        if w[1:3] == ["-m", "pytest"]:
+            gesehen: set[str] = set()
+            for x in w[3:]:
+                if x in ("-q", "-x") and x not in gesehen:
+                    gesehen.add(x)
+                elif (x == "tests" or x.startswith("tests/")) and _rel_ok(x):
+                    pass
+                else:
+                    raise Abgelehnt("pytest")
+            return "frei", ""
+        if len(w) >= 4 and w[1] == "-I" and norm(w[2]) == h["befehl"]:
+            rest = w[3:]
+            if rest == ["schutz", "master", f"werkstatt/{wid}"]:
+                return "frei", ""
+            if len(rest) >= 3 and rest[0] == "status" and rest[1] == wid and rest[2] in _status.PHASEN:
+                zahlen = rest[3:]
+                if not zahlen or (len(zahlen) == 4 and zahlen[0] == "--bestanden" and ZAHL.fullmatch(zahlen[1])
+                                  and zahlen[2] == "--fehlgeschlagen" and ZAHL.fullmatch(zahlen[3])):
+                    return "frei", ""
+            raise Abgelehnt("befehl")
+        raise Abgelehnt("python")
+    raise Abgelehnt("unbekannt")
 
 
-# --- Schutzprüfung vor dem Merge -------------------------------------------------------------------------------------
+# --- Prüfungen mit git (nur lesend, nur für die festen Formen 3 und 4) ------------------------------------------------------
 
-def schutz_vor_merge(root: Path, wid: str, merken: bool) -> list[str]:
-    """Gründe der Schutzprüfung `master..werkstatt/<id>` (leer = OK). Bei OK und `merken`: Stände nach merge.json."""
-    from kushim.werkstatt import schutz, status
-    ergebnis = schutz.pruefe_commits(root, "master", f"werkstatt/{wid}")
-    if not ergebnis.ok:
-        return [str(g) for g in ergebnis.gruende] or ["ABGELEHNT"]
-    if merken:
-        programm = schutz._git_programm()
-        alt = schutz._commit(programm, Path(root), "master") if programm else None
-        spitze = schutz._commit(programm, Path(root), f"werkstatt/{wid}") if programm else None
-        if not alt or not spitze:
-            return [schutz.GIT_FEHLER]
-        ziel = status.ordner(root, wid) / "merge.json"
-        ziel.parent.mkdir(parents=True, exist_ok=True)
-        tmp = ziel.with_name("merge.json.tmp")
-        tmp.write_text(json.dumps({"version": 1, "alter_master": alt, "branch": spitze}), encoding="utf-8")
-        os.replace(tmp, ziel)
+class GitLeser:
+    """Nur lesende git-Abfragen über den Leser der Schutzprüfung (Argumentliste, kein Shell, Zeitlimit)."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.programm = _schutz._git_programm()
+
+    def commit(self, ref: str) -> str | None:
+        return _schutz._commit(self.programm, self.root, ref) if self.programm else None
+
+    def schutz(self, base: str, head: str) -> list[str]:
+        e = _schutz.pruefe_commits(self.root, base, head)
+        return [] if e.ok else ([str(g) for g in e.gruende] or ["ABGELEHNT"])
+
+
+def pruefe_merge(root: Path, wid: str, sha: str, repo: Any) -> list[str]:
+    """Gründe gegen den Merge (leer = OK). Bei OK: merge.json = {alter master, sha}."""
+    spitze = repo.commit(f"refs/heads/werkstatt/{wid}")
+    if spitze is None or spitze != sha:
+        return ["MERGE_HASH (nicht die aktuelle Spitze von werkstatt/" + wid + ")"]
+    gruende = repo.schutz("master", sha)
+    if gruende:
+        return gruende
+    alt = repo.commit("master")
+    if alt is None:
+        return [_schutz.GIT_FEHLER]
+    ziel = _status.ordner(root, wid) / _status.MERGE_DATEI
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ziel.with_name(_status.MERGE_DATEI + ".tmp")
+    tmp.write_text(json.dumps({"version": 1, "alter_master": alt, "branch": sha}), encoding="utf-8")
+    os.replace(tmp, ziel)
+    return []
+
+
+def pruefe_revert(root: Path, wid: str, sha: str, repo: Any) -> list[str]:
+    """Nur der Merge dieser Werkstatt: erster Elternteil = alter master, zweiter = gemerkter Branch-Stand."""
+    daten = _status.lies_merge(root, wid)
+    if daten is None:
+        return ["REVERT_KEIN_MERGE"]
+    if repo.commit(f"{sha}^1") != daten["alter_master"] or repo.commit(f"{sha}^2") != daten["branch"]:
+        return ["REVERT_FREMD"]
     return []
 
 
@@ -246,20 +301,20 @@ def haupt_wurzel() -> Path:
 
 
 def main(argv: list[str], eingabe: TextIO | None = None, fehler: TextIO | None = None, root: Path | None = None,
-         schutz_pruefung: Callable[[Path, str, bool], list[str]] = schutz_vor_merge) -> int:
+         repo: Any = None) -> int:
     eingabe = sys.stdin if eingabe is None else eingabe
     fehler = sys.stderr if fehler is None else fehler
 
     def ablehnen(grund: str) -> int:
-        fehler.write(f"kushim-Werkstatt: blockiert ({grund}). Dieser Befehl ist in der Werkstatt nicht erlaubt; "
-                     "nimm einen festen Befehl aus .werkstatt/befehle.json oder frag den Nutzer im Fenster.\n")
+        fehler.write(f"kushim-Werkstatt: blockiert ({grund}). Erlaubt sind nur die festen Befehle aus "
+                     ".werkstatt/befehle.json; für alles andere den Nutzer im Fenster fragen.\n")
         return 2
 
     try:
         if len(argv) != 1 or not ID.fullmatch(argv[0]):
             return ablehnen("aufruf")
         wid = argv[0]
-        root = Path(root or haupt_wurzel()).resolve()
+        root = Path(root) if root is not None else haupt_wurzel()
         roh = eingabe.read(MAX_EINGABE + 1)
         if len(roh) > MAX_EINGABE:
             return ablehnen("eingabe")
@@ -267,22 +322,24 @@ def main(argv: list[str], eingabe: TextIO | None = None, fehler: TextIO | None =
         if not isinstance(data, dict):
             return ablehnen("eingabe")
         werkzeug = data.get("tool_name")
-        if werkzeug not in WERKZEUGE:
-            return 0                                 # andere Werkzeuge prüfen die Freigaberegeln
+        if werkzeug in SICHER:
+            return 0                                 # Datei-Werkzeuge: die Sperrregeln entscheiden
+        if werkzeug not in SHELLS:
+            return ablehnen("werkzeug")              # unbekannte oder ausführende Werkzeuge
         tool_input = data.get("tool_input")
         befehl = tool_input.get("command") if isinstance(tool_input, dict) else None
-        cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and data.get("cwd") else os.getcwd()
         try:
-            merge, haupt_merge = pruefe(befehl, cwd, root, wid, werkzeug)
+            art, sha = pruefe(befehl, data.get("cwd"), root, wid, werkzeug)
         except Abgelehnt as e:
             return ablehnen(str(e))
-        if merge:
-            gruende = schutz_pruefung(root, wid, haupt_merge)
+        if art in ("merge", "revert"):
+            leser = repo if repo is not None else GitLeser(root)
+            gruende = (pruefe_merge if art == "merge" else pruefe_revert)(root, wid, sha, leser)
             if gruende:
-                fehler.write("kushim-Werkstatt: Schutzprüfung ABGELEHNT, kein Merge:\n" + "\n".join(gruende[:50]) + "\n")
+                fehler.write(f"kushim-Werkstatt: {art} blockiert (Schutzprüfung):\n" + "\n".join(gruende[:50]) + "\n")
                 return 2
         return 0
-    except Exception:                                # noqa: BLE001 (fail-closed: im Zweifel blockieren)
+    except Exception:                                # noqa: BLE001 (fail-closed)
         return ablehnen("hook_fehler")
 
 

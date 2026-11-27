@@ -86,7 +86,7 @@ def test_deny_sperrt_mcp_und_umgebungen_und_bypass():
 
 def test_hook_prueft_jeden_bash_und_powershell_befehl():
     hooks = lade()["hooks"]
-    assert hooks == {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [
+    assert hooks == {"PreToolUse": [{"matcher": "*", "hooks": [
         {"type": "command", "command": "{{PY}} -I {{HOOK}} {{ID}}", "timeout": 120}]}]}
 
 
