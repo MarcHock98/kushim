@@ -246,3 +246,26 @@ Ergebnis der Prüfung mit Claude Code 2.1.329 (nur `--help`/`--version`, lokal):
 Noch live zu prüfen (Wegwerf-Repo, `/permissions`): ob die relativen und absoluten Pfadregeln greifen, ob
 `Bash(git -C ...)` von `Bash(git -c *)` (Groß-/Kleinschreibung) erfasst wird, und ob `--permission-mode default` dasselbe
 ist wie `manual`.
+
+## 7. Nachprüfung (2026-11-27): keine Wildcards, Hook, Einstellungen pro Start
+
+Entscheidung des Nutzers (A): für pytest, `npm test`, vitest und tsc gibt es **keine** Vorab-Freigabe mehr; jeder Testlauf
+erscheint im Werkstatt-Fenster als Dialog. Abschnitt 6 gilt mit diesen Änderungen:
+- `.claude/werkstatt-settings.json` ist nur noch die **Vorlage** (geschützt). Pro Start erzeugt `launch.erzeuge_settings`
+  daraus `run/werkstatt/<id>/settings.json` (Platzhalter `{{ROOT}}`, `{{PY}}`, `{{BEFEHL}}`, `{{HOOK}}`, `{{ID}}` durch
+  absolute Pfade ersetzt, jede `/pfad`-Regel zusätzlich absolut auf den Worktree, `../../..`-Sperren zusätzlich mit dem
+  absoluten Hauptordner, Datei schreibgeschützt) und übergibt sie mit `--settings`. Dazu `--no-chrome`.
+- `allow` enthält keine `*` mehr, nur: `git status`, `git diff`, `git diff --stat`, `git log --oneline -20`, `cd ui`,
+  `git -C <root> status`, `git -C <root> branch --show-current`, `<py> -I <root>/src/kushim/werkstatt/befehl.py status <id>
+  <phase>` für `plan` bis `bereit` und `… schutz master werkstatt/<id>` (je für Bash und PowerShell). `git add`/`commit`
+  fragen (keine sichere feste Form).
+- `deny` zusätzlich: `mcp__computer-use`, `mcp__claude-in-chrome`, `mcp__*`, `Edit(**/.venv/**)`, `Edit(**/venv/**)`,
+  `Edit(**/*.pth)`, `CLAUDE.md`, `.mcp.json`, Hook-, Editor- und `.env`-Dateien in jeder Tiefe;
+  `disableBypassPermissionsMode: "disable"`. Kein `Edit(**/.claude/**)`: der Worktree selbst liegt unter
+  `.claude/worktrees/`, die Regel könnte jede Änderung dort sperren; `.claude/` in jeder Tiefe sperrt die Schutzprüfung.
+- PreToolUse-Hook (`hooks.PreToolUse`, matcher `Bash|PowerShell`, `src/kushim/werkstatt/hook.py`, Python des Hauptordners
+  mit `-I`, Rückgabe 2 = blockiert): siehe die Beschreibung im Modul. Vor jedem `merge` läuft dort die Schutzprüfung.
+- Die festen Befehle für einen Start stehen in `.werkstatt/befehle.json` im Worktree (Skill `kushim-werkstatt`).
+- Geprüft im eingebauten Text von Claude Code (Programmdatei, ohne sie zu starten): `--no-chrome` ist ein bekannter
+  Schalter, PreToolUse „Exit code 2 - show stderr to model and block tool call“, `disableBypassPermissionsMode` erlaubt
+  nur `"disable"`.

@@ -23,10 +23,11 @@ def entwurf_deny():
 
 def test_gueltiges_json_mit_fester_form():
     data = lade()
-    assert set(data) == {"enableAllProjectMcpServers", "permissions"}
+    assert set(data) == {"enableAllProjectMcpServers", "permissions", "hooks"}
     assert data["enableAllProjectMcpServers"] is False
-    assert set(data["permissions"]) == {"defaultMode", "allow", "deny"}
+    assert set(data["permissions"]) == {"defaultMode", "disableBypassPermissionsMode", "allow", "deny"}
     assert data["permissions"]["defaultMode"] == "default"
+    assert data["permissions"]["disableBypassPermissionsMode"] == "disable"
     for liste in (data["permissions"]["allow"], data["permissions"]["deny"]):
         assert all(isinstance(r, str) and r for r in liste) and len(liste) == len(set(liste))
 
@@ -57,22 +58,36 @@ def test_zusaetzliche_sperren():
         assert r in deny, r
 
 
-def test_allow_nur_feste_testbefehle_und_lesende_git_befehle():
+def test_allow_nur_exakte_befehle_ohne_wildcards():
+    """Entscheidung des Nutzers (A, 2026-11-27): keine Vorab-Freigabe für pytest, npm test, vitest, tsc; keine `*`-Freigaben.
+    Nur lesende git-Befehle ohne Argumente von außen und die festen kushim-Befehle mit absolutem Pfad (Platzhalter)."""
     allow = lade()["permissions"]["allow"]
-    py = "../../../.venv/Scripts/python"
+    phasen = "plan|bauen|tests|testmanager|sicherheit|vorschau|bereit"
     erlaubt = re.compile(
-        r"(Bash|PowerShell)\((git (status|diff|log|show))( \*)?\)"
-        r"|Bash\(git -C \.\./\.\./\.\. (status|log|diff)( \*)?\)|Bash\(git -C \.\./\.\./\.\. branch --show-current\)"
-        r"|(Bash|PowerShell)\(git (switch -c|add|commit) \*\)"
-        r"|Bash\((PYTHONPATH=src )?" + re.escape(py) + r" -m pytest( \*)?\)"
-        r"|Bash\(\.venv/Scripts/python -m pytest \*\)"
-        r"|PowerShell\((\.\.\\\.\.\\\.\.\\)?\.venv\\Scripts\\python(\.exe)? -m pytest( \*)?\)"
-        r"|Bash\(PYTHONPATH=\.\./\.\./\.\./src " + re.escape(py) + r" -P -m kushim\.werkstatt\.(status|schutz) \*\)"
-        r"|(Bash|PowerShell)\((cd ui|npm test|npm run test|npm run build)\)")
+        r"(Bash|PowerShell)\((git status|git diff|git diff --stat|git log --oneline -20|cd ui"
+        r"|git -C \{\{ROOT\}\} status|git -C \{\{ROOT\}\} branch --show-current"
+        r"|\{\{PY\}\} -I \{\{BEFEHL\}\} status \{\{ID\}\} (" + phasen + r")"
+        r"|\{\{PY\}\} -I \{\{BEFEHL\}\} schutz master werkstatt/\{\{ID\}\})\)")
     fremd = [r for r in allow if not erlaubt.fullmatch(r)]
     assert not fremd, fremd
-    # kein Merge, kein Push, keine Datei-Werkzeuge vorab erlaubt
-    assert not any(w in r for r in allow for w in ("merge", "push", "revert", "Edit", "Write", "Read(", "WebFetch", "mcp__"))
+    assert not any("*" in r for r in allow)
+    for w in ("pytest", "npm", "npx", "vitest", "tsc", "merge", "push", "revert", "add", "commit", "switch", "Edit", "Write",
+              "Read(", "WebFetch", "mcp__", "gemergt", "fehler", "abgebrochen"):
+        assert not any(w in r for r in allow), w
+
+
+def test_deny_sperrt_mcp_und_umgebungen_und_bypass():
+    data = lade()["permissions"]
+    for r in ("mcp__computer-use", "mcp__claude-in-chrome", "mcp__*", "Edit(**/.venv/**)", "Edit(**/venv/**)",
+              "Edit(**/*.pth)", "Edit(**/CLAUDE.md)", "Edit(**/.mcp.json)"):
+        assert r in data["deny"], r
+    assert data["disableBypassPermissionsMode"] == "disable"
+
+
+def test_hook_prueft_jeden_bash_und_powershell_befehl():
+    hooks = lade()["hooks"]
+    assert hooks == {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [
+        {"type": "command", "command": "{{PY}} -I {{HOOK}} {{ID}}", "timeout": 120}]}]}
 
 
 def test_keine_freigabe_wird_von_einer_sperre_verdeckt_ausser_npx():

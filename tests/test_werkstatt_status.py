@@ -111,3 +111,58 @@ def test_befehl_schreibt_in_den_hauptordner_des_geladenen_codes():
     from pathlib import Path
     assert status.haupt_wurzel() == Path(status.__file__).resolve().parents[3]
     assert (status.haupt_wurzel() / "src" / "kushim" / "werkstatt" / "status.py").is_file()
+
+
+# --- Nachprüfung 2026-11-27: Typen, nur vorwärts, „gemergt“ nur nach einer echten Prüfung --------------------------------
+
+@pytest.mark.parametrize("aenderung", [{"version": 1.0}, {"gestartet": -5.0, "aktualisiert": -1.0}, {"gestartet": -1.0}])
+def test_version_nur_int_und_keine_negativen_zeiten(tmp_path, aenderung):
+    lege(tmp_path, gut(**aenderung))
+    assert status.lies(tmp_path, WID, now=T0 + 100) is None
+
+
+def test_befehl_nur_vorwaerts(tmp_path, capsys):
+    status.lege_an(tmp_path, WID)
+    for phase in ("bauen", "tests", "tests", "testmanager"):                  # dieselbe Phase für neue Testzahlen
+        assert status.main([WID, phase], root=tmp_path, merge_pruefung=lambda r, w: False) == 0
+    for zurueck in ("plan", "bauen", "tests"):
+        assert status.main([WID, zurueck], root=tmp_path, merge_pruefung=lambda r, w: False) == 1
+    assert "nicht gesetzt: rueckwaerts" in capsys.readouterr().out
+    assert status.lies(tmp_path, WID)["phase"] == "testmanager"
+    assert status.main([WID, "fehler"], root=tmp_path) == 0
+    assert status.main([WID, "bereit"], root=tmp_path) == 1
+
+
+def test_gemergt_nur_nach_der_pruefung_von_kushim(tmp_path, capsys):
+    status.lege_an(tmp_path, WID)
+    assert status.main([WID, "bereit"], root=tmp_path) == 0
+    gesehen = []
+    assert status.main([WID, "gemergt"], root=tmp_path, merge_pruefung=lambda r, w: gesehen.append((r, w)) or False) == 1
+    assert "nicht gesetzt: merge_nicht_geprueft" in capsys.readouterr().out
+    assert gesehen == [(tmp_path, WID)] and status.lies(tmp_path, WID)["phase"] == "bereit"
+    assert status.main([WID, "gemergt"], root=tmp_path) == 1                    # echte Prüfung: keine merge.json
+    assert status.main([WID, "gemergt"], root=tmp_path, merge_pruefung=lambda r, w: True) == 0
+    assert status.lies(tmp_path, WID)["phase"] == "gemergt"
+
+
+def test_kushim_selbst_darf_jede_phase_setzen(tmp_path):
+    """Die Regeln gelten für den Befehl der Werkstatt (`main`), nicht für `setze` aus kushims eigenem Code."""
+    status.lege_an(tmp_path, WID, now=T0)
+    status.setze(tmp_path, WID, "bereit", now=T0 + 1, notaus=False)
+    status.setze(tmp_path, WID, "gemergt", now=T0 + 2, notaus=False)
+    assert status.lies(tmp_path, WID, now=T0 + 3)["phase"] == "gemergt"
+
+
+def test_befehl_py_laedt_den_code_des_hauptordners(monkeypatch):
+    from pathlib import Path
+    from kushim.werkstatt import befehl, schutz
+    gesehen = []
+    monkeypatch.setattr(status, "main", lambda a: gesehen.append(("status", a)) or 0)
+    monkeypatch.setattr(schutz, "main", lambda a: gesehen.append(("schutz", a)) or 0)
+    assert befehl.main(["status", WID, "plan"]) == 0
+    assert befehl.main(["schutz", "master", f"werkstatt/{WID}"]) == 0
+    assert gesehen == [("status", [WID, "plan"]), ("schutz", ["--repo", str(befehl.haupt_wurzel()), "master", f"werkstatt/{WID}"])]
+    assert befehl.main([]) == 2 and befehl.main(["anderes"]) == 2 and befehl.main(["schutz", "--repo", "x", "a", "b"]) == 2
+    assert befehl.haupt_wurzel() == Path(befehl.__file__).resolve().parents[3]
+    src = Path(befehl.__file__).read_text(encoding="utf-8")
+    assert "sys.path.insert(0, str(Path(__file__).resolve().parents[2]))" in src

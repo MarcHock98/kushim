@@ -438,6 +438,17 @@ def _serve(cfg: Config) -> int:
     return 0
 
 
+def _werkstatt_notaus_aktion(root):
+    """KillSwitch-Aktion des Sprachprozesses: Werkstatt-Fenster und -Sitzungen beenden (im Hintergrund, wirft nie)."""
+    def aktion() -> None:
+        try:
+            from .werkstatt import launch as werkstatt_launch
+            werkstatt_launch.notaus_im_hintergrund(root)
+        except Exception:                             # noqa: BLE001 (ein Fehler darf die anderen Notaus-Schritte nie aufhalten)
+            pass
+    return aktion
+
+
 def _werkstatt(args, root, eingabe=input) -> int:
     """`kushim werkstatt status|abbrechen|rueckgaengig <id>`. Rückgängig nur nach einem getippten „ja“ im Terminal."""
     from .werkstatt import launch, rueckgaengig, status
@@ -724,6 +735,8 @@ def _main(argv: list[str] | None = None) -> int:
             _werk_bridge = getattr(getattr(pipeline, "chat", None), "bridge", None)
             if _werk_bridge is not None and hasattr(_werk_bridge, "on_kill") and isinstance(getattr(kill, "actions", None), list):
                 kill.actions.append(_werk_bridge.on_kill)       # Notaus: offene Entwicklungsaufträge sofort verwerfen (N4)
+            if isinstance(getattr(kill, "actions", None), list):  # Notaus (fire/poll): auch die Werkstatt-Fenster beenden (M3)
+                kill.actions.append(_werkstatt_notaus_aktion(root))
             pipeline.handle = talklog.timed(pipeline.handle, metrics=lambda: pipeline.metrics)   # Ergebnis, Dauer, Kennzahlen
             raw_ack = ack
 

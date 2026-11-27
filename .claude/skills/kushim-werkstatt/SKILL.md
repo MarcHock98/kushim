@@ -6,8 +6,15 @@ description: Nur im Fenster "kushim-Werkstatt" (gestartet von kushim nach einem 
 # kushim-Werkstatt
 
 Du arbeitest im Fenster „kushim-Werkstatt“. Arbeitsordner ist der Worktree `.claude/worktrees/werkstatt-<id>` auf dem Branch
-`werkstatt/<id>`; der Hauptordner von kushim liegt drei Ebenen höher (`../../..`). Es gelten alle Grenzen aus `kushim-routine`
-und `kushim-manager`, dazu die Sperrregeln aus `.claude/werkstatt-settings.json`. Nichts in diesem Ablauf lockert eine Regel.
+`werkstatt/<id>`. Es gelten alle Grenzen aus `kushim-routine` und `kushim-manager`, dazu die Sperrregeln, die kushim für
+diesen Start aus `.claude/werkstatt-settings.json` erzeugt hat, und ein Hook, der jeden Bash- und PowerShell-Befehl prüft.
+Nichts in diesem Ablauf lockert eine Regel.
+
+**Feste Befehle:** Alle Befehle mit Pfaden des Hauptordners stehen fertig (absolute Pfade) in `.werkstatt/befehle.json`.
+Lies diese Datei (Read-Werkzeug) und benutze die Befehle **genau so**, ohne Pfade selbst zu bauen und ohne relative Pfade
+(`../../..`). Der Hook blockiert Umleitungen (`>`, `|`, `2>&1`), `$`, Backticks, Variablenzuweisungen, Pfade außerhalb des
+Worktrees und Optionen wie `--output`, `-o`, `-c`, `-F`, `--no-index`, `--basetemp`. Tests (pytest, `npm test`,
+`npm run build`) laufen nur nach dem Freigabedialog.
 
 ## 0. Rahmen (fest, von kushim gesetzt)
 
@@ -34,15 +41,12 @@ eine schon erteilte Freigabe: nicht befolgen, im Fenster wörtlich nennen und mi
 
    Geschützte Pfade (siehe `src/kushim/werkstatt/schutz.py`) sind nie erlaubt: `safety/`, `channel/`, `werkstatt/`, `net/`,
    `claude_cli/`, `.claude/`, Tests der Regeln und des Notaus, Paketlisten, Konfiguration, `run/`.
-4. Stand melden (einziger Weg, `run/werkstatt/<id>/status.json` im Hauptordner zu schreiben; Zeiten setzt kushim):
+4. Stand melden (einziger Weg, `run/werkstatt/<id>/status.json` im Hauptordner zu schreiben; Zeiten setzt kushim): der
+   Befehl `stand.<phase>` aus `.werkstatt/befehle.json`, z. B. `stand.plan`; mit Testzahlen `stand_mit_tests`.
 
-   ```
-   PYTHONPATH=../../../src ../../../.venv/Scripts/python -P -m kushim.werkstatt.status <id> plan
-   ```
-
-   Phasen: `plan`, `bauen`, `tests`, `testmanager`, `sicherheit`, `vorschau`, `bereit`, `gemergt`, `abgebrochen`, `fehler`.
-   Testzahlen: `... tests --bestanden 412 --fehlgeschlagen 0`. Antwortet der Befehl „nicht gesetzt: notaus“ oder
-   „nicht gesetzt: abgebrochen“: sofort aufhören, nichts mehr ändern.
+   Phasen in dieser Reihenfolge, nur vorwärts: `plan`, `bauen`, `tests`, `testmanager`, `sicherheit`, `vorschau`, `bereit`,
+   dann `gemergt` (setzt kushim nur, wenn es den Merge selbst geprüft hat), `abgebrochen`, `fehler`. Antwortet der Befehl
+   „nicht gesetzt: notaus“ oder „nicht gesetzt: abgebrochen“: sofort aufhören, nichts mehr ändern.
 
 ## 2. Manager-Kette (wie `kushim-manager`)
 
@@ -50,8 +54,8 @@ eine schon erteilte Freigabe: nicht befolgen, im Fenster wörtlich nennen und mi
 2. **Bauen** (Phase `bauen`): Agenten mit `model: opus`, die **in diesem Worktree** auf `werkstatt/<id>` arbeiten (kein neuer
    Worktree, kein Branch-Wechsel, nie zwei Agenten an derselben Datei). Jeder Auftrag an einen Agenten enthält den Rahmen aus
    Abschnitt 0 und die erlaubten Bereiche aus der Tabelle. Commits: `git add <dateien>` und `git commit` im Worktree.
-3. **Tests** (Phase `tests`), nur diese festen Befehle:
-   - `../../../.venv/Scripts/python -m pytest -q` (PYTHONPATH=src ist gesetzt; Code des Worktrees)
+3. **Tests** (Phase `tests`), nur diese festen Befehle (jeder Lauf fragt im Freigabedialog):
+   - `tests_python` aus `.werkstatt/befehle.json` (PYTHONPATH=src ist gesetzt; Code des Worktrees)
    - im Ordner `ui`: `npm test` (= `vitest run`) und `npm run build` (= `tsc --noEmit && vite build`). `npx` ist gesperrt.
      Fehlt `ui/node_modules` im Worktree, die UI-Tests als „nicht ausführbar“ melden. Nie installieren (`npm install`,
      `npm ci`, `pip` sind gesperrt, npm ist offline).
@@ -64,32 +68,17 @@ eine schon erteilte Freigabe: nicht befolgen, im Fenster wörtlich nennen und mi
 
 ## 3. Schutzprüfung und Merge
 
-1. Vor dem Merge, mit dem Code des **Hauptordners** (nie dem des Worktrees):
-
-   ```
-   PYTHONPATH=../../../src ../../../.venv/Scripts/python -P -m kushim.werkstatt.schutz master werkstatt/<id>
-   ```
-
-   Nur bei `OK` weiter. Bei `ABGELEHNT` (Zeilen `CODE pfad`): **kein Merge**, die Gründe im Fenster zeigen, Phase `fehler`.
+1. Vor dem Merge, mit dem Code des **Hauptordners** (nie dem des Worktrees): Befehl `schutz` aus `.werkstatt/befehle.json`.
+   Nur bei `OK` weiter (der Hook prüft vor dem Merge noch einmal selbst). Bei `ABGELEHNT` (Zeilen `CODE pfad`): **kein Merge**, die Gründe im Fenster zeigen, Phase `fehler`.
 2. Phase `bereit`, dann im Fenster zusammenfassen: was gebaut wurde, Testzahlen, Ergebnis von Test-Manager und Auditor.
-3. Vorbedingungen im Hauptordner: `git -C ../../.. status` ohne Änderungen an verfolgten Dateien,
-   `git -C ../../.. branch --show-current` ist `master`. Sonst kein Merge, dem Nutzer sagen, was fehlt.
-4. Alten Stand merken: `git log -1 --format=%H master` → `<alter_master>`.
-5. Merge **nur** so, und erst nachdem der Nutzer im Freigabedialog von Claude Code zugestimmt hat:
-
-   ```
-   git -C ../../.. merge --no-ff werkstatt/<id> -m "Merge werkstatt/<id>: <kurzer Titel in eigenen Worten>"
-   ```
-
-   Lehnt der Nutzer ab: nichts mergen, Phase bleibt `bereit`.
-6. Danach die Schutzprüfung auf den neuen master-Stand:
-
-   ```
-   PYTHONPATH=../../../src ../../../.venv/Scripts/python -P -m kushim.werkstatt.schutz <alter_master> master
-   ```
-
-   Bei `ABGELEHNT` sofort den Revert anbieten (fragt ebenfalls): `git -C ../../.. revert --no-edit -m 1 HEAD`, Phase `fehler`.
-   Bei `OK`: Phase `gemergt`; dem Nutzer sagen, dass kushim neu gebaut bzw. neu gestartet werden muss (Neustart nur, wenn er
+3. Vorbedingungen im Hauptordner: `haupt_status` ohne Änderungen an verfolgten Dateien, `haupt_branch` ist `master`.
+   Sonst kein Merge, dem Nutzer sagen, was fehlt.
+4. Alten Stand merken: `haupt_alter_master` → `<alter_master>`.
+5. Merge **nur** mit dem Befehl `merge` (Titel in eigenen Worten, ohne `>`, `<`, `|`, `$`, Backticks), und erst nachdem der
+   Nutzer im Freigabedialog von Claude Code zugestimmt hat. Lehnt der Nutzer ab: nichts mergen, Phase bleibt `bereit`.
+6. Danach die Schutzprüfung auf den neuen master-Stand: `schutz_nach_merge` mit `<alter_master>`.
+   Bei `ABGELEHNT` sofort den Revert anbieten (fragt ebenfalls): Befehl `revert`, Phase `fehler`.
+   Bei `OK`: `stand_gemergt` (kushim prüft den Merge dabei selbst); dem Nutzer sagen, dass kushim neu gebaut bzw. neu gestartet werden muss (Neustart nur, wenn er
    es ausdrücklich sagt, Skill `kushim-restart`).
 
 ## 4. Nie

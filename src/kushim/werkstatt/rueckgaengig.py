@@ -31,7 +31,7 @@ class Merge:
 
 
 def _git(git: str, root: Path, args: list[str], run: Callable[..., Any]) -> tuple[int, str]:
-    befehl = [git, "-C", str(root), "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", *args]
+    befehl = [git, "-C", str(root), "-c", "core.hooksPath=", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", *args]
     try:
         r = run(befehl, capture_output=True, timeout=GIT_TIMEOUT_S, check=False, shell=False, env=_git_env(), **hidden())
     except (OSError, subprocess.SubprocessError):

@@ -181,3 +181,15 @@ def test_schutz_befehl(monkeypatch, capsys):
     for falsch in ([], ["master"], ["a", "b", "c"], ["--repo"], ["-x", "master"]):
         assert schutz.main(falsch) == 2
     assert gesehen == [(".", "master", f"werkstatt/{WID}"), ("x", "a" * 40, "master")]
+
+
+def test_rueckgaengig_ohne_hooks_fsmonitor_und_git_variablen(tmp_path, monkeypatch):
+    """Nachprüfung 2026-11-27: kein Hook und kein fsmonitor aus der Konfiguration, keine GIT_*-Variablen der Umgebung."""
+    monkeypatch.setenv("GIT_DIR", "C:/anderswo/.git")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath=x'")
+    git = FakeGit()
+    rueckgaengig.rueckgaengig(tmp_path, WID, lambda frage: True, run=git, git=GIT, ausgabe=lambda s: None)
+    assert git.calls
+    for argv, kw in git.calls:
+        assert argv[:8] == [GIT, "-C", str(tmp_path.resolve()), "-c", "core.hooksPath=", "-c", "core.fsmonitor=false", "-c"]
+        assert not any(k.upper().startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM") for k in kw["env"])

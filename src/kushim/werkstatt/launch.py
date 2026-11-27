@@ -8,11 +8,14 @@ Ablauf von `start(root, id, angenommen=...)` (nur nach einem Klick „Annehmen�
 3. Neuer git-Worktree `.claude/worktrees/werkstatt-<id>` auf dem neuen Branch `werkstatt/<id>` von master (git als
    Argumentliste, verstecktes Fenster, Zeitlimit). Der Auftrag liegt dort als Datendatei `.werkstatt/auftrag.json` (mit festem
    Rahmen von kushim; `.werkstatt/.gitignore` = `*`, nie im Commit).
-4. Sichtbares Konsolenfenster „kushim-Werkstatt“ mit Claude Code (siehe `claude_argv`): Opus, Aufwand hoch, Freigabemodus
-   `default`, leere MCP-Konfiguration mit `--strict-mcp-config`, Web gesperrt, Sperrregeln aus `.claude/werkstatt-settings.json`
-   (nur diese Datei plus die Projekt-Einstellungen; Benutzer- und lokale Einstellungen werden nicht geladen), dazu feste
-   Sperren für den Hauptordner (absolute Pfade, `--disallowedTools`). Prompt nur `/kushim-werkstatt <id>`; der Auftragstext
-   steht nie in der Befehlszeile. Umgebung `claude_env()` (ohne Telemetrie, ohne fremde Schlüssel) plus npm offline.
+4. Sichtbares Konsolenfenster „kushim-Werkstatt“ (`%SystemRoot%\\System32\\cmd.exe`) mit Claude Code (siehe `claude_argv`):
+   Opus, Aufwand hoch, Freigabemodus `default`, `--no-chrome`, leere MCP-Konfiguration mit `--strict-mcp-config`, Web
+   gesperrt. Die Einstellungen kommen aus `run/werkstatt/<id>/settings.json`, pro Start aus der geschützten Vorlage
+   `.claude/werkstatt-settings.json` erzeugt (`erzeuge_settings`: absolute Pfade des Hauptordners und des Worktrees
+   eingesetzt, PreToolUse-Hook `werkstatt/hook.py`, Datei schreibgeschützt), plus die Projekt-Einstellungen; Benutzer- und
+   lokale Einstellungen werden nicht geladen. Dazu feste Sperren für den Hauptordner (absolute Pfade, `--disallowedTools`).
+   Die festen Befehle stehen in `.werkstatt/befehle.json` im Worktree. Prompt nur `/kushim-werkstatt <id>`; der Auftragstext
+   steht nie in der Befehlszeile. Umgebung `claude_env()` (ohne Telemetrie, ohne fremde Schlüssel, ohne GIT_*) plus npm offline.
 5. Ein Notaus-Wächter (Thread) beendet das Fenster samt Kindern (`kill_tree`, Rückfall `proc.kill`) und die Claude-Sitzung
    (`claude stop`), sobald der Notaus aktiv ist oder der Nutzer abbricht. Danach Status „abgebrochen“, kein Neustart.
 6. PID, Name und Startzeit des Fensterprozesses stehen in `run/werkstatt/<id>/pid.json`. Endet der startende Prozess (und
@@ -27,6 +30,7 @@ import hmac
 import json
 import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -56,6 +60,10 @@ GIT_TIMEOUT_S = 60
 WAECHTER_TAKT_S = 1.0
 HASH = re.compile(r"[0-9a-f]{64}")
 PID_DATEI = "pid.json"
+SETTINGS_DATEI = "settings.json"
+BEFEHLE_DATEI = "befehle.json"
+PLATZHALTER = ("{{ROOT}}", "{{PY}}", "{{BEFEHL}}", "{{HOOK}}", "{{ID}}")
+STAND_PHASEN = ("plan", "bauen", "tests", "testmanager", "sicherheit", "vorschau", "bereit")
 PID_FELDER = frozenset({"version", "pid", "name", "start"})
 FENSTER_NAMEN = frozenset({"cmd.exe"})      # nur diese Prozesse beendet der Notaus über pid.json (das Fenster aus `sichtbar`)
 MAX_PID = 2 ** 32 - 1
@@ -120,7 +128,28 @@ def worktree_pfad(root: Path, wid: str) -> Path:
 
 
 def settings_pfad(root: Path) -> Path:
+    """Die geschützte Vorlage (nie direkt an Claude Code übergeben)."""
     return Path(root).resolve() / SETTINGS
+
+
+def settings_lauf_pfad(root: Path, wid: str) -> Path:
+    """Die pro Start erzeugte Einstellungsdatei (`--settings`)."""
+    return wstatus.ordner(root, pruefe_id(wid)) / SETTINGS_DATEI
+
+
+def vorwaerts(pfad: Path) -> str:
+    """`C:\\x\\y` -> `C:/x/y` (so in Git Bash und PowerShell gleich ausführbar)."""
+    return str(Path(pfad).resolve()).replace("\\", "/")
+
+
+def feste_pfade(root: Path) -> dict[str, str]:
+    """Absolute Pfade des Hauptordners für die festen Befehle und den Hook."""
+    basis = vorwaerts(root)
+    if not _REGEL_PFAD.fullmatch(basis.replace(":", "")):
+        raise StartFehler("pfad")
+    py = f"{basis}/.venv/Scripts/python.exe" if os.name == "nt" else f"{basis}/.venv/bin/python"
+    return {"ROOT": basis, "PY": py, "BEFEHL": f"{basis}/src/kushim/werkstatt/befehl.py",
+            "HOOK": f"{basis}/src/kushim/werkstatt/hook.py"}
 
 
 def auftrag_pfad(root: Path, wid: str) -> Path:
@@ -289,7 +318,7 @@ def schreibe_mcp_leer(root: Path, wid: str) -> Path:
     return ziel
 
 
-def claude_argv(exe: Path, root: Path, wid: str, mcp: Path, sitzung: str) -> list[str]:
+def claude_argv(exe: Path, root: Path, wid: str, mcp: Path, sitzung: str, settings: Path | None = None) -> list[str]:
     """Die genaue Befehlszeile (Liste, keine Shell). Mehrwertige Optionen (`--mcp-config`, `--disallowedTools`) stehen vor
     einwertigen, der Prompt steht zuletzt direkt nach `--session-id <uuid>`: so schluckt keine Option den Prompt."""
     wid = pruefe_id(wid)
@@ -301,8 +330,9 @@ def claude_argv(exe: Path, root: Path, wid: str, mcp: Path, sitzung: str) -> lis
             "--disallowedTools", *gesperrt,
             "--model", MODEL, "--effort", EFFORT,
             "--permission-mode", PERMISSION_MODE,
+            "--no-chrome",
             "--setting-sources", SETTING_SOURCES,
-            "--settings", str(settings_pfad(root)),
+            "--settings", str(settings or settings_lauf_pfad(root, wid)),
             "--session-id", sitzung,
             f"/{SKILL} {wid}"]
 
@@ -313,12 +343,20 @@ def sichtbar(argv: list[str]) -> list[str]:
         return list(argv)
     if any(_CMD_ZEICHEN.search(a) for a in argv):
         raise StartFehler("pfad")
-    return ["cmd.exe", "/k", "title", WINDOW_TITLE, "&", *argv]
+    return [cmd_exe(), "/k", "title", WINDOW_TITLE, "&", *argv]
+
+
+def cmd_exe() -> str:
+    """Absoluter Pfad `%SystemRoot%\\System32\\cmd.exe` (nie über PATH oder den Arbeitsordner gesucht)."""
+    basis = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT") or "C:\\Windows"
+    if not re.fullmatch(r"[A-Za-z]:\\[A-Za-z0-9_\\]+", basis):
+        basis = "C:\\Windows"
+    return basis.rstrip("\\") + "\\System32\\cmd.exe"
 
 
 def werkstatt_env(base: dict[str, str] | None = None) -> dict[str, str]:
     from ..channel.launch import claude_env
-    env = claude_env(base)
+    env = {k: v for k, v in claude_env(base).items() if not k.upper().startswith("GIT_")}
     env["PYTHONPATH"] = "src"                    # Tests im Worktree prüfen den Code des Worktrees
     env["npm_config_offline"] = "true"           # npm geht nie ins Netz (auch nicht über npx)
     env["npm_config_yes"] = "false"              # npx installiert nie nach
@@ -334,9 +372,109 @@ def pruefe_settings(root: Path) -> Path:
         deny = data["permissions"]["deny"]
     except (OSError, ValueError, KeyError, TypeError):
         raise StartFehler("settings") from None
-    if not isinstance(deny, list) or not {"WebFetch", "WebSearch", "Bash(git push *)"} <= set(deny):
+    if not isinstance(deny, list) or not {"WebFetch", "WebSearch", "Bash(git push *)", "mcp__*"} <= set(deny):
         raise StartFehler("settings")
+    allow = data["permissions"].get("allow", [])
+    if not isinstance(allow, list) or any(not isinstance(r, str) or "*" in r for r in allow):
+        raise StartFehler("settings")                       # keine Wildcard-Freigaben
+    if data["permissions"].get("disableBypassPermissionsMode") != "disable":
+        raise StartFehler("settings")
+    try:
+        hook = data["hooks"]["PreToolUse"][0]
+        if hook["matcher"] != "Bash|PowerShell" or hook["hooks"][0]["command"] != "{{PY}} -I {{HOOK}} {{ID}}":
+            raise StartFehler("settings")
+    except (KeyError, IndexError, TypeError):
+        raise StartFehler("settings") from None
     return pfad
+
+
+def _setze_ein(text: str, werte: dict[str, str]) -> str:
+    for k, v in werte.items():
+        text = text.replace("{{" + k + "}}", v)
+    if "{{" in text or "}}" in text:
+        raise StartFehler("settings")
+    return text
+
+
+def erzeuge_settings(root: Path, wid: str, worktree: Path | None = None) -> Path:
+    """`run/werkstatt/<id>/settings.json` aus der Vorlage: Platzhalter durch absolute Pfade ersetzt, jede `/pfad`-Regel
+    zusätzlich als absolute Regel auf den Worktree (`//c/…/werkstatt-<id>/pfad`), Datei danach schreibgeschützt."""
+    wid = pruefe_id(wid)
+    vorlage = json.loads(pruefe_settings(root).read_text(encoding="utf-8"))
+    werte = {**feste_pfade(root), "ID": wid}
+    wt = posix_absolut(worktree or worktree_pfad(root, wid))
+    if not _REGEL_PFAD.fullmatch(wt):
+        raise StartFehler("pfad")
+    perm = vorlage["permissions"]
+    allow = [_setze_ein(r, werte) for r in perm["allow"]]
+    deny: list[str] = []
+    for r in perm["deny"]:
+        deny.append(r)
+        m = re.fullmatch(r"(Read|Edit)\(/([^/].*)\)", r)
+        if m:
+            deny.append(f"{m.group(1)}(/{wt}/{m.group(2)})")
+        if "../../.." in r:                              # Sperren für den Hauptordner zusätzlich mit absolutem Pfad
+            deny.append(r.replace("../../..", werte["ROOT"]))
+    deny = list(dict.fromkeys(deny))
+    hooks = json.loads(_setze_ein(json.dumps(vorlage["hooks"]), {k: v.replace("\\", "/") for k, v in werte.items()}))
+    daten = {**vorlage, "permissions": {**perm, "allow": allow, "deny": deny}, "hooks": hooks}
+    ziel = settings_lauf_pfad(root, wid)
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    if ziel.exists():
+        os.chmod(ziel, stat.S_IREAD | stat.S_IWRITE)
+    tmp = ziel.with_name(SETTINGS_DATEI + ".tmp")
+    tmp.write_text(json.dumps(daten, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, ziel)
+    os.chmod(ziel, stat.S_IREAD)                         # schreibgeschützt
+    return ziel
+
+
+def befehle(root: Path, wid: str) -> dict[str, Any]:
+    """Die festen Befehle für diesen Start (absolute Pfade), wie sie in den Freigaben bzw. im Hook stehen."""
+    wid = pruefe_id(wid)
+    f = feste_pfade(root)
+    stand = f"{f['PY']} -I {f['BEFEHL']} status {wid}"
+    return {
+        "hinweis": "Nur diese Befehle genau so benutzen (absolute Pfade, Code des Hauptordners). Alles andere fragt.",
+        "stand": {ph: f"{stand} {ph}" for ph in STAND_PHASEN},
+        "stand_mit_tests": f"{stand} tests --bestanden <N> --fehlgeschlagen <N>",
+        "stand_fehler": f"{stand} fehler",
+        "stand_gemergt": f"{stand} gemergt",
+        "schutz": f"{f['PY']} -I {f['BEFEHL']} schutz master werkstatt/{wid}",
+        "schutz_nach_merge": f"{f['PY']} -I {f['BEFEHL']} schutz <alter_master> master",
+        "tests_python": f"{f['PY']} -m pytest -q",
+        "tests_ui": ["cd ui", "npm test", "npm run build"],
+        "haupt_status": f"git -C {f['ROOT']} status",
+        "haupt_branch": f"git -C {f['ROOT']} branch --show-current",
+        "haupt_alter_master": f"git -C {f['ROOT']} log -1 --format=%H master",
+        "merge": f'git -C {f["ROOT"]} merge --no-ff werkstatt/{wid} -m "Merge werkstatt/{wid}: <kurzer Titel>"',
+        "revert": f"git -C {f['ROOT']} revert --no-edit -m 1 HEAD",
+    }
+
+
+def schreibe_befehle(worktree: Path, root: Path, wid: str) -> Path:
+    ordner = Path(worktree) / ".werkstatt"
+    ordner.mkdir(parents=True, exist_ok=True)
+    ziel = ordner / BEFEHLE_DATEI
+    ziel.write_text(json.dumps(befehle(root, wid), ensure_ascii=True, indent=2), encoding="utf-8")
+    return ziel
+
+
+def raeume_auf(root: Path, wid: str, run: Callable[..., Any] = subprocess.run, git: str | None = None) -> None:
+    """Notaus während der Vorbereitung: Worktree und Branch wieder entfernen (git als Argumentliste). Wirft nie."""
+    try:
+        git = git or git_programm()
+        if git is None:
+            return
+        basis = [git, "-C", str(Path(root).resolve()), "-c", "core.fsmonitor=false", "-c", "core.hooksPath="]
+        for args in (["worktree", "remove", "--force", str(worktree_pfad(root, wid))], ["branch", "-D", branch(wid)]):
+            try:
+                run([*basis, *args], capture_output=True, timeout=GIT_TIMEOUT_S, check=False, shell=False, env=_git_env(),
+                    **hidden())
+            except Exception:                            # noqa: BLE001
+                pass
+    except Exception:                                    # noqa: BLE001
+        pass
 
 
 # --- Fensterprozess (pid.json) -----------------------------------------------------------------------------------------
@@ -403,7 +541,7 @@ def lies_pid(root: Path, wid: str) -> dict[str, Any] | None:
         data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, wstatus.StatusFehler, StartFehler):
         return None
-    if not isinstance(data, dict) or set(data) != PID_FELDER or data["version"] != 1 or isinstance(data["version"], bool):
+    if not isinstance(data, dict) or set(data) != PID_FELDER or type(data["version"]) is not int or data["version"] != 1:
         return None
     pid, name, start = data["pid"], data["name"], data["start"]
     if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= MAX_PID:
@@ -418,7 +556,8 @@ def lies_pid(root: Path, wid: str) -> dict[str, Any] | None:
 def beende_fenster_aus_datei(root: Path, wid: str, info: Callable[[int], tuple[str, int] | None] = prozess_info,
                              kill: Callable[[int], None] = kill_tree) -> bool:
     """Beendet den Fensterprozess aus `pid.json` samt Kindern, aber nur, wenn die PID noch zu genau diesem Prozess gehört
-    (gleicher Name, gleiche Startzeit). Die Datei wird danach entfernt. True, wenn beendet wurde. Wirft nie."""
+    (gleicher Name, gleiche Startzeit). Die Datei wird erst entfernt, wenn dieser Prozess wirklich weg ist (oder die PID
+    einem anderen gehört). True, wenn beendet wurde. Wirft nie."""
     try:
         daten = lies_pid(root, wid)
         if daten is None:
@@ -433,6 +572,12 @@ def beende_fenster_aus_datei(root: Path, wid: str, info: Callable[[int], tuple[s
                 kill(daten["pid"])
             except Exception:                            # noqa: BLE001
                 pass
+            try:
+                danach = info(daten["pid"])
+            except Exception:                            # noqa: BLE001
+                danach = ("?", daten["start"])           # unbekannt: Datei behalten
+            if danach and danach[0] == daten["name"] and danach[1] == daten["start"]:
+                return True                              # läuft noch: pid.json bleibt für den nächsten Versuch
         pid_pfad(root, wid).unlink(missing_ok=True)      # beendet, schon weg oder PID wiederverwendet: nie wieder anfassen
         return eigen
     except Exception:                                    # noqa: BLE001
@@ -484,12 +629,19 @@ def _start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None,
     if exe is None:
         raise StartFehler("claude_fehlt")
     pruefe_settings(root)
+    feste_pfade(root)
     auftrag = lade_auftrag(root, wid, angenommen, pruefer)
     sitzung = str(uuid.uuid4())
     mcp = mcp_pfad(root, wid)
     argv = sichtbar(claude_argv(exe, root, wid, mcp, sitzung))   # vor jeder Änderung: ungeeignete Pfade starten nichts
     ziel = lege_worktree_an(root, wid, run=run, git=git)
-    schreibe_auftrag_kopie(ziel, auftrag)
+    try:
+        schreibe_auftrag_kopie(ziel, auftrag)
+        schreibe_befehle(ziel, root, wid)
+        erzeuge_settings(root, wid, ziel)
+    except (OSError, ValueError, StartFehler):
+        raeume_auf(root, wid, run, git)
+        raise StartFehler("settings") from None
     schreibe_mcp_leer(root, wid)
     abbruch_pfad(root, wid).unlink(missing_ok=True)
     pid_pfad(root, wid).unlink(missing_ok=True)
@@ -497,6 +649,7 @@ def _start(root: Path, wid: str, angenommen: Callable[[str], str | None] | None,
     wstatus.lege_an(root, wid)
     if notaus(root):                                         # Notaus während der Vorbereitung: nichts mehr starten
         _setze_abgebrochen(root, wid, "notaus")
+        raeume_auf(root, wid, run, git)                      # Worktree und Branch wieder weg
         raise StartFehler("notaus")
     flags = CREATE_NEW_CONSOLE if os.name == "nt" else 0
     try:
@@ -661,16 +814,29 @@ def notaus_alle(root: Path, exe: Path | None = None, run: Callable[..., Any] = s
                 betroffen.add(o.name)
             if o.name in hier_ids:
                 continue
-            stand = wstatus.lies(root, o.name)
-            if stand is None or stand["phase"] in wstatus.ENDPHASEN:
-                continue
             try:
                 sitzung = sitzung_pfad(root, o.name).read_text(encoding="utf-8").strip()
             except OSError:
                 sitzung = ""
-            _claude_stop(exe, sitzung, run)
+            _claude_stop(exe, sitzung, run)                    # unabhängig von der Phase (die Werkstatt könnte sie fälschen)
+            stand = wstatus.lies(root, o.name)
+            if stand is None or stand["phase"] in wstatus.ENDPHASEN:
+                continue
             _setze_abgebrochen(root, o.name, "notaus")
             betroffen.add(o.name)
         except Exception:                                # noqa: BLE001 (eine kaputte Werkstatt hält den Notaus nicht auf)
             continue
     return len(betroffen)
+
+
+def notaus_im_hintergrund(root: Path, alle: Callable[[Path], int] | None = None) -> threading.Thread:
+    """`notaus_alle` in einem eigenen Thread (für den API-Notaus und die KillSwitch-Aktion im Sprachprozess: `claude stop`
+    kann dauern, der Notaus selbst darf nicht warten). Wirft nie."""
+    def lauf() -> None:
+        try:
+            (alle or notaus_alle)(Path(root))
+        except Exception:                                # noqa: BLE001
+            pass
+    t = threading.Thread(target=lauf, name="werkstatt-notaus", daemon=True)
+    t.start()
+    return t

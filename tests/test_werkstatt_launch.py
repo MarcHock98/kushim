@@ -116,9 +116,9 @@ def test_befehlszeile_exakt(root):
     assert isinstance(argv, list) and all(isinstance(a, str) for a in argv)
     assert argv == [str(EXE), "--strict-mcp-config", "--mcp-config", str(mcp),
                     "--disallowedTools", "WebFetch", "WebSearch", *sperren,
-                    "--model", "opus", "--effort", "high", "--permission-mode", "default",
+                    "--model", "opus", "--effort", "high", "--permission-mode", "default", "--no-chrome",
                     "--setting-sources", "project",
-                    "--settings", str(root / ".claude" / "werkstatt-settings.json"),
+                    "--settings", str(root / "run" / "werkstatt" / WID / "settings.json"),
                     "--session-id", sid, "/kushim-werkstatt " + WID]
     # der Prompt folgt einer einwertigen Option, keine mehrwertige Option (`<x...>`) kann ihn schlucken
     assert argv[-3] == "--session-id" and argv[-1] == f"/kushim-werkstatt {WID}"
@@ -159,8 +159,12 @@ def test_posix_form_von_windows_pfaden():
 
 def test_sichtbares_fenster_und_keine_cmd_zeichen(monkeypatch):
     monkeypatch.setattr(launch.os, "name", "nt")
-    assert launch.sichtbar(["claude", "--model", "opus"]) == ["cmd.exe", "/k", "title", "kushim-Werkstatt", "&",
+    assert launch.sichtbar(["claude", "--model", "opus"]) == [launch.cmd_exe(), "/k", "title", "kushim-Werkstatt", "&",
                                                               "claude", "--model", "opus"]
+    monkeypatch.setenv("SystemRoot", "C:\\Windows")
+    assert launch.cmd_exe() == "C:\\Windows\\System32\\cmd.exe"                   # absolut, nie über PATH
+    monkeypatch.setenv("SystemRoot", "..\\boese & x")
+    assert launch.cmd_exe() == "C:\\Windows\\System32\\cmd.exe"
     for boese in ("a&b", "a|b", "a>b", "%PATH%", "a^b", 'a"b', "a!b"):
         with pytest.raises(launch.StartFehler):
             launch.sichtbar(["claude", boese])
@@ -189,7 +193,7 @@ def test_start_legt_worktree_an_und_oeffnet_das_fenster(root):
     assert kw["cwd"] == str(ziel)
     assert kw["creationflags"] == (launch.CREATE_NEW_CONSOLE if os.name == "nt" else 0)
     if os.name == "nt":
-        assert argv[:5] == ["cmd.exe", "/k", "title", "kushim-Werkstatt", "&"]
+        assert argv[:5] == [launch.cmd_exe(), "/k", "title", "kushim-Werkstatt", "&"]
     assert argv[-1] == f"/kushim-werkstatt {WID}" and UUID.fullmatch(argv[-2])
     assert not any(BODY["ziel"] in a or BODY["titel"] in a for a in argv)       # der Auftragstext steht nie in argv
     assert "ANTHROPIC_API_KEY" not in kw["env"]
@@ -476,15 +480,19 @@ START_ZEIT = 134_000_000_000_000_000
 
 
 class Prozesse:
-    """Fake für `prozess_info`: pid -> (Name, Startzeit) oder None; zählt die Abfragen."""
+    """Fake für `prozess_info`: pid -> (Name, Startzeit) oder None; zählt die Abfragen. `kill` beendet den Fake-Prozess."""
 
     def __init__(self, **tabelle):
         self.tabelle = {4242: ("cmd.exe", START_ZEIT), **{int(k[1:]): v for k, v in tabelle.items()}}
-        self.fragen = []
+        self.fragen, self.getoetet = [], []
 
     def __call__(self, pid):
         self.fragen.append(pid)
         return self.tabelle.get(pid)
+
+    def kill(self, pid):
+        self.getoetet.append(pid)
+        self.tabelle.pop(pid, None)
 
 
 def test_start_legt_pid_json_mit_name_und_startzeit_an(root):
@@ -513,13 +521,13 @@ def test_notaus_aus_anderem_prozess_beendet_das_fenster_aus_pid_json(root):
     welt = Welt(root)
     starte(root, welt, info=Prozesse())
     launch._LAEUFE.clear()                                              # der startende Prozess (samt Wächter) ist weg
-    getoetet, info = [], Prozesse()
-    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=getoetet.append, info=info) == 1
-    assert getoetet == [4242] and info.fragen == [4242]
+    info = Prozesse()
+    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=info.kill, info=info) == 1
+    assert info.getoetet == [4242] and info.fragen == [4242, 4242]      # vorher geprüft, danach: wirklich weg
     assert not launch.pid_pfad(root, WID).exists()
     assert status.lies(root, WID)["anzeige"] == "abgebrochen (Notaus)"
-    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=getoetet.append, info=info) == 0
-    assert getoetet == [4242]                                           # nie zweimal
+    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=info.kill, info=info) == 0
+    assert info.getoetet == [4242]                                      # nie zweimal
 
 
 @pytest.mark.parametrize("jetzt", [
@@ -544,6 +552,10 @@ def test_notaus_beendet_keine_fremden_prozesse(root, jetzt):
     {"version": 1, "pid": 0, "name": "cmd.exe", "start": START_ZEIT},
     {"version": 1, "pid": 4242, "name": "cmd.exe", "start": "1"},
     {"version": 2, "pid": 4242, "name": "cmd.exe", "start": START_ZEIT},
+    {"version": 1.0, "pid": 4242, "name": "cmd.exe", "start": START_ZEIT},
+    {"version": True, "pid": 4242, "name": "cmd.exe", "start": START_ZEIT},
+    {"version": 1, "pid": 4242.0, "name": "cmd.exe", "start": START_ZEIT},
+    {"version": 1, "pid": 4242, "name": "cmd.exe", "start": -1},
     "kaputt",
 ])
 def test_manipulierte_pid_json_beendet_nichts(root, daten):
@@ -561,10 +573,11 @@ def test_offenes_fenster_nach_dem_merge_schliesst_der_notaus_auch(root):
     starte(root, welt, info=Prozesse())
     status.setze(root, WID, "gemergt", 10, 0, notaus=False)
     launch._LAEUFE.clear()
-    getoetet = []
-    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=getoetet.append, info=Prozesse()) == 1
-    assert getoetet == [4242] and status.lies(root, WID)["phase"] == "gemergt"     # Stand bleibt „gemergt“
-    assert [a for a, kw in welt.runs if a[:2] == [str(EXE), "stop"]] == []           # beendete Sitzung nicht noch einmal
+    info = Prozesse()
+    assert launch.notaus_alle(root, exe=EXE, run=welt.run, kill=info.kill, info=info) == 1
+    assert info.getoetet == [4242] and status.lies(root, WID)["phase"] == "gemergt"   # Stand bleibt „gemergt“
+    # claude stop unabhängig von der Phase (eine Werkstatt könnte ihre Phase fälschen)
+    assert len([a for a, kw in welt.runs if a[:2] == [str(EXE), "stop"]]) == 1
 
 
 def test_abbrechen_aus_anderem_prozess_beendet_das_fenster_aus_pid_json(root):
@@ -593,3 +606,155 @@ def test_prozess_info_liest_nur_und_kennt_den_eigenen_prozess():
     assert launch.prozess_info(os.getpid()) == (name, start)               # gleiche Startzeit bei jeder Abfrage
     for falsch in (0, -1, True, 2 ** 40, "4242"):
         assert launch.prozess_info(falsch) is None
+
+
+# --- Nachprüfung 2026-11-27: Einstellungen pro Start, feste Befehle, Aufräumen, Notaus --------------------------------
+
+def test_einstellungen_pro_start_absolut_schreibgeschuetzt_und_ohne_platzhalter(root):
+    welt = Welt(root)
+    starte(root, welt)
+    pfad = root / "run" / "werkstatt" / WID / "settings.json"
+    (argv, kw), = welt.popen
+    assert argv[argv.index("--settings") + 1] == str(pfad)
+    text = pfad.read_text(encoding="utf-8")
+    daten = json.loads(text)
+    assert "{{" not in text and "../../.." not in json.dumps([daten["permissions"]["allow"], daten["hooks"]])
+    basis = str(root).replace("\\", "/")
+    # Sperren mit dem relativen Hauptordner gelten zusätzlich mit dem absoluten Pfad
+    assert "Bash(git -C ../../.. push *)" in daten["permissions"]["deny"]
+    assert f"Bash(git -C {basis} push *)" in daten["permissions"]["deny"]
+    py, befehl = f"{basis}/.venv/Scripts/python.exe" if os.name == "nt" else f"{basis}/.venv/bin/python", \
+        f"{basis}/src/kushim/werkstatt/befehl.py"
+    allow = daten["permissions"]["allow"]
+    assert f"Bash({py} -I {befehl} status {WID} plan)" in allow
+    assert f"Bash({py} -I {befehl} schutz master werkstatt/{WID})" in allow
+    assert f"Bash(git -C {basis} status)" in allow
+    ohne_basis = [r.replace(basis, "") for r in allow]                     # tmp_path selbst enthält „pytest“
+    assert not any("*" in r for r in allow) and not any("pytest" in r or "npm" in r for r in ohne_basis)
+    assert daten["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == f"{py} -I {basis}/src/kushim/werkstatt/hook.py {WID}"
+    assert daten["permissions"]["disableBypassPermissionsMode"] == "disable"
+    deny = daten["permissions"]["deny"]
+    wt = launch.posix_absolut(root / ".claude" / "worktrees" / f"werkstatt-{WID}")
+    assert f"Edit(/{wt}/src/kushim/safety/**)" in deny and f"Read(/{wt}/run/**)" in deny
+    assert "Edit(/src/kushim/safety/**)" in deny and "mcp__*" in deny
+    if os.name == "nt":
+        with pytest.raises(PermissionError):
+            pfad.write_text("{}", encoding="utf-8")                        # schreibgeschützt
+    # die Vorlage bleibt unverändert
+    assert json.loads((root / ".claude" / "werkstatt-settings.json").read_text(encoding="utf-8")) == \
+        json.loads((REPO / ".claude" / "werkstatt-settings.json").read_text(encoding="utf-8"))
+
+
+def test_feste_befehle_stehen_im_worktree(root):
+    welt = Welt(root)
+    starte(root, welt)
+    ziel = root / ".claude" / "worktrees" / f"werkstatt-{WID}" / ".werkstatt" / "befehle.json"
+    daten = json.loads(ziel.read_text(encoding="utf-8"))
+    basis = str(root).replace("\\", "/")
+    assert daten == launch.befehle(root, WID)
+    assert daten["stand"]["plan"].endswith(f"/src/kushim/werkstatt/befehl.py status {WID} plan")
+    assert daten["merge"].startswith(f"git -C {basis} merge --no-ff werkstatt/{WID} -m ")
+    assert "../" not in json.dumps(daten)
+    from kushim.werkstatt import hook
+    wt = str(root / ".claude" / "worktrees" / f"werkstatt-{WID}")
+    for befehl in (*daten["stand"].values(), daten["schutz"], daten["tests_python"], daten["haupt_status"],
+                   daten["haupt_branch"], daten["haupt_alter_master"], daten["revert"]):
+        hook.pruefe(befehl, wt, root, WID, "Bash")                         # der Hook lässt die festen Befehle durch
+    hook.pruefe(daten["merge"].replace("<kurzer Titel>", "Lorenz"), wt, root, WID, "Bash")
+
+
+@pytest.mark.parametrize("aendern", [
+    lambda d: d["permissions"]["allow"].append("Bash(git add *)"),
+    lambda d: d["permissions"].pop("disableBypassPermissionsMode"),
+    lambda d: d.pop("hooks"),
+    lambda d: d["hooks"]["PreToolUse"][0].update(matcher="Edit"),
+    lambda d: d["permissions"]["deny"].remove("mcp__*"),
+])
+def test_vorlage_ohne_hook_oder_mit_wildcards_startet_nichts(root, aendern):
+    pfad = root / ".claude" / "werkstatt-settings.json"
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+    aendern(daten)
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+    welt = Welt(root)
+    with pytest.raises(launch.StartFehler) as e:
+        starte(root, welt)
+    assert e.value.code == "settings" and welt.popen == [] and welt.git == []
+
+
+def test_notaus_waehrend_der_vorbereitung_raeumt_worktree_und_branch_auf(root):
+    welt = Welt(root)
+    aufrufe = []
+
+    def run(argv, **kw):
+        if "remove" in argv or "-D" in argv:
+            aufrufe.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+        return welt.run(argv, **kw)
+    antworten = iter([False, True])
+    with pytest.raises(launch.StartFehler) as e:
+        launch.start(root, WID, lambda i: HASH, exe=EXE, popen=welt.start, run=run, git=GIT, pruefer=Pruefer(),
+                     waechter=False, notaus=lambda r: next(antworten))
+    assert e.value.code == "notaus" and welt.popen == []
+    ziel = root / ".claude" / "worktrees" / f"werkstatt-{WID}"
+    basis = [GIT, "-C", str(root), "-c", "core.fsmonitor=false", "-c", "core.hooksPath="]
+    assert aufrufe == [[*basis, "worktree", "remove", "--force", str(ziel)], [*basis, "branch", "-D", f"werkstatt/{WID}"]]
+
+
+def test_pid_json_bleibt_solange_der_prozess_noch_laeuft(root):
+    welt = Welt(root)
+    starte(root, welt, info=Prozesse())
+    launch._LAEUFE.clear()
+    zaeh = Prozesse()                                                     # kill wirkt nicht: der Prozess läuft weiter
+    assert launch.beende_fenster_aus_datei(root, WID, info=zaeh, kill=lambda pid: None)
+    assert launch.pid_pfad(root, WID).exists()
+    assert launch.beende_fenster_aus_datei(root, WID, info=zaeh, kill=zaeh.kill)     # jetzt weg: Datei entfernt
+    assert not launch.pid_pfad(root, WID).exists()
+
+
+def test_werkstatt_umgebung_ohne_git_variablen(monkeypatch):
+    monkeypatch.setenv("GIT_DIR", "C:/anderswo/.git")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.fsmonitor")
+    env = launch.werkstatt_env()
+    assert not any(k.upper().startswith("GIT_") and k != "GIT_TERMINAL_PROMPT" for k in env)
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+
+
+def test_kein_chrome_in_der_befehlszeile(root):
+    argv = launch.claude_argv(EXE, root, WID, launch.mcp_pfad(root, WID), "12345678-1234-1234-1234-123456789abc")
+    assert "--no-chrome" in argv and "--chrome" not in argv
+
+
+def test_notaus_im_hintergrund_wirft_nie_und_ruft_notaus_alle(tmp_path):
+    gesehen = []
+    launch.notaus_im_hintergrund(tmp_path, alle=lambda r: gesehen.append(r) or 1).join(5)
+    assert gesehen == [Path(tmp_path)]
+
+    def kaputt(r):
+        raise RuntimeError("x")
+    launch.notaus_im_hintergrund(tmp_path, alle=kaputt).join(5)                      # kein Fehler nach außen
+
+
+def test_api_notaus_beendet_auch_die_werkstatt(monkeypatch, tmp_path):
+    from kushim.api import setup_api
+    gesehen = []
+    monkeypatch.setattr(launch, "notaus_im_hintergrund", lambda r: gesehen.append(r))
+    setup_api.werkstatt_notaus(tmp_path)
+    assert gesehen == [tmp_path]
+    src = Path(setup_api.__file__).read_text(encoding="utf-8")
+    kill = src[src.index("    def kill("):src.index("    def resume(")]
+    assert kill.index("killswitch.trigger(root)") < kill.index("werkstatt_notaus(root)")
+
+
+def test_killswitch_im_sprachprozess_beendet_auch_die_werkstatt(monkeypatch, tmp_path):
+    from kushim import cli
+    from kushim.safety import killswitch
+    gesehen = []
+    monkeypatch.setattr(launch, "notaus_im_hintergrund", lambda r: gesehen.append(r))
+    ks = killswitch.KillSwitch(tmp_path, [cli._werkstatt_notaus_aktion(tmp_path)])
+    ks.fire()
+    assert gesehen == [tmp_path]
+    ks2 = killswitch.KillSwitch(tmp_path, [cli._werkstatt_notaus_aktion(tmp_path)])
+    assert ks2.poll() and gesehen == [tmp_path, tmp_path]                   # auch über poll (Marke von außen)
+    src = Path(cli.__file__).read_text(encoding="utf-8")
+    assert "kill.actions.append(_werkstatt_notaus_aktion(root))" in src

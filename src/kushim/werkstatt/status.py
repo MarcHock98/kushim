@@ -7,8 +7,12 @@ Feste Form (nichts anderes, keine freien Texte):
 Schreiber:
 - `launch.start` legt die Datei an (phase "plan"), `launch` setzt beim Notaus oder Abbrechen "abgebrochen" mit Grund.
 - Die Werkstatt meldet ihre Phase NUR über den festen Befehl (aus dem Hauptordner geladen, siehe Skill kushim-werkstatt):
-  `python -P -m kushim.werkstatt.status <id> <phase> [--bestanden N] [--fehlgeschlagen N]`. Zeiten setzt immer dieser Code,
-  nie die Werkstatt. Ohne vorhandene, gültige Datei (also ohne Start durch kushim) oder nach "abgebrochen" schreibt er nichts.
+  `<root>/.venv/Scripts/python.exe -I <root>/src/kushim/werkstatt/befehl.py status <id> <phase> [--bestanden N]
+  [--fehlgeschlagen N]` (= `main`). Zeiten setzt immer dieser Code, nie die Werkstatt. Ohne vorhandene, gültige Datei (also
+  ohne Start durch kushim) oder nach "abgebrochen" schreibt er nichts. Über `main` nur vorwärts (PHASEN-Reihenfolge, dieselbe
+  Phase für neue Testzahlen); "gemergt" nur, wenn kushim den Merge selbst prüft (`merge_geprueft`: der Hook hat vor dem Merge
+  die Schutzprüfung bestanden und die Stände gemerkt, die Spitze von werkstatt/<id> ist jetzt in master, und die Schutzprüfung
+  `<alter master>..master` ist OK).
 Leser (`lies`): vertraut der Datei nicht (wie `voice/statefile`): falsche Typen, fremde Felder, unbekannte Phase, fremder
 Branch, Zeiten in der Zukunft oder älter als MAX_ALTER_S ergeben None ("kein Stand").
 """
@@ -78,7 +82,7 @@ def _gueltig(data: Any, wid: str, now: float) -> bool:
     if not isinstance(data, dict) or set(data) != FELDER:
         return False
     tests = data["tests"]
-    if not (data["version"] == VERSION and not isinstance(data["version"], bool) and data["id"] == wid
+    if not (type(data["version"]) is int and data["version"] == VERSION and data["id"] == wid
             and isinstance(data["phase"], str) and data["phase"] in PHASEN
             and isinstance(data["grund"], str) and data["grund"] in GRUENDE
             and (data["grund"] == "" or data["phase"] == "abgebrochen")
@@ -86,7 +90,7 @@ def _gueltig(data: Any, wid: str, now: float) -> bool:
             and _zahl(data["gestartet"]) and _zahl(data["aktualisiert"])
             and isinstance(tests, dict) and set(tests) == TEST_FELDER and all(_anzahl(tests[k]) for k in TEST_FELDER)):
         return False
-    if data["aktualisiert"] + 1 < data["gestartet"]:
+    if data["gestartet"] < 0 or data["aktualisiert"] < 0 or data["aktualisiert"] + 1 < data["gestartet"]:
         return False
     if data["aktualisiert"] > now + ZUKUNFT_S or data["gestartet"] > now + ZUKUNFT_S:
         return False
@@ -174,12 +178,59 @@ def haupt_wurzel() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
-HILFE = ("Aufruf: python -P -m kushim.werkstatt.status <id> <phase> [--bestanden N] [--fehlgeschlagen N]\n"
+HILFE = ("Aufruf: python -I <root>/src/kushim/werkstatt/befehl.py status <id> <phase> [--bestanden N] [--fehlgeschlagen N]\n"
          "phase: " + ", ".join(PHASEN))
+MERGE_DATEI = "merge.json"
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-def main(argv: list[str], root: Path | None = None) -> int:
-    """Kommandozeile der Werkstatt: setzt die Phase. Rückgabe 0 ok, 1 abgelehnt (fester Code), 2 falscher Aufruf."""
+def lies_merge(root: Path, wid: str) -> dict[str, Any] | None:
+    """`run/werkstatt/<id>/merge.json` vom Hook (Stände vor dem Merge) in fester Form, sonst None."""
+    try:
+        with open(ordner(root, wid) / MERGE_DATEI, "rb") as f:
+            raw = f.read(1025)
+        if len(raw) > 1024:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, StatusFehler):
+        return None
+    if not isinstance(data, dict) or set(data) != {"version", "alter_master", "branch"}:
+        return None
+    if type(data["version"]) is not int or data["version"] != 1:
+        return None
+    if not all(isinstance(data[k], str) and _SHA.fullmatch(data[k]) for k in ("alter_master", "branch")):
+        return None
+    return data
+
+
+def merge_geprueft(root: Path, wid: str) -> bool:
+    """Prüft selbst (nur lesend), ob werkstatt/<id> wirklich nach master gemergt ist und der neue master-Stand die
+    Schutzprüfung besteht. Nie aus Angaben der Werkstatt, nur aus git und der merge.json des Hooks."""
+    daten = lies_merge(root, wid)
+    if daten is None:
+        return False
+    from . import schutz
+    programm = schutz._git_programm()
+    if programm is None:
+        return False
+    repo = Path(root).resolve()
+    try:
+        master = schutz._commit(programm, repo, "master")
+        spitze = schutz._commit(programm, repo, f"werkstatt/{wid}")
+        if master is None or spitze != daten["branch"] or master == daten["alter_master"]:
+            return False
+        for vorfahr in (daten["branch"], daten["alter_master"]):
+            code, _ = schutz._git(programm, repo, ["merge-base", "--is-ancestor", vorfahr, master], codes=(0, 1))
+            if code != 0:
+                return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return schutz.pruefe_commits(repo, daten["alter_master"], master).ok
+
+
+def main(argv: list[str], root: Path | None = None, merge_pruefung: Any = None) -> int:
+    """Kommandozeile der Werkstatt: setzt die Phase, nur vorwärts; "gemergt" nur nach `merge_geprueft`. Rückgabe 0 ok,
+    1 abgelehnt (fester Code), 2 falscher Aufruf."""
     args = list(argv)
     if len(args) < 2:
         print(HILFE)
@@ -193,9 +244,17 @@ def main(argv: list[str], root: Path | None = None) -> int:
         zahlen[rest[0][2:]] = int(rest[1])
         rest = rest[2:]
     grund = "werkstatt" if phase == "abgebrochen" else ""
+    ziel = haupt_wurzel() if root is None else root
     try:
-        setze(haupt_wurzel() if root is None else root, wid, phase, zahlen.get("bestanden"), zahlen.get("fehlgeschlagen"),
-              grund=grund)
+        pruefe_id(wid)
+        if phase not in PHASEN:
+            raise StatusFehler("bad_phase")
+        alt = lies(ziel, wid)
+        if alt is not None and PHASEN.index(phase) < PHASEN.index(alt["phase"]):
+            raise StatusFehler("rueckwaerts")         # nur vorwärts; dieselbe Phase für neue Testzahlen
+        if phase == "gemergt" and not (merge_pruefung or merge_geprueft)(ziel, wid):
+            raise StatusFehler("merge_nicht_geprueft")
+        setze(ziel, wid, phase, zahlen.get("bestanden"), zahlen.get("fehlgeschlagen"), grund=grund)
     except StatusFehler as e:
         print(f"nicht gesetzt: {e}")
         return 1
