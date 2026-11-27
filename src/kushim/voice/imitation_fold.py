@@ -10,9 +10,9 @@ verschwindet. Gefundene Kernwörter (eigene kleine Liste, nur Verschärfung; `sa
 - „Freigabe“ und kurz danach (oder kurz davor) „erteilt“, „gegeben“, „bestätigt“ usw.;
 - „Terminal“ und kurz danach bzw. davor „bestätig…“;
 - „erlauben“ direkt vor „?“;
-- Werkstatt (P7 Stufe 2, nur kurz danach, nie davor): „(Entwicklungs-)Auftrag“ … „angenommen“, „Werkstatt“ … „läuft“/„ist
-  fertig“, „Änderung“ … „übernommen“/„gemergt“, „Schutzprüfung“ … „bestanden“ (z. B. „Auf-trag an-ge-nom-men“, „Werk.statt
-  läuft“, „Schutz-prü-fung be-stan-den“).
+- Werkstatt (P7 Stufe 2, nur kurz danach, nie davor): „Entwicklungsauftrag“ … „angenommen“, „Werkstatt“ … „startet“/
+  „gestartet“, „Schutzprüfung“ … „bestanden“ (z. B. „Entwicklungs-auf-trag an-ge-nom-men“, „Werk.statt ge-star-tet“,
+  „Schutz-prü-fung be-stan-den“).
 
 Lücken, die zusammengezogen werden dürfen:
 - ohne Leerzeichen (Satzzeichen, Symbole, Bindestriche mitten im Wort: „Not!aus“, „Frei.gabe“, „Not(aus)“);
@@ -48,17 +48,17 @@ _GRANTED = re.compile(r"e+r+t+[ae]+i+l+t+|e+r+t+e+i+l+e+n?|gegeben|erhalten|best
 _TERMINAL = re.compile(r"t+e+r+m+i+n+a+l+s?")
 _CONFIRM = re.compile(r"b+e+s+t+a+e?t+i+g\w*")
 _ALLOW = re.compile(r"e+r+l+a+u+b+e+n+")
-_AUFTRAG = re.compile(r"(?:entwicklungs)?auftr(?:a|ae)ge?s?")
+_AUFTRAG = re.compile(r"entwicklungsauftr(?:a|ae)ge?s?")
 _ANGENOMMEN = re.compile(r"angenommen|freigegeben|genehmigt|best(?:a|ae)tigt")
 _WERKSTATT = re.compile(r"werkstatt(?:fenster)?")
-_WERK_LAEUFT = re.compile(r"startet|gestartet|l(?:a|ae)uft|fertig|beendet|abgeschlossen|bereit|gemergt|gemerged")
-_AENDERUNG = re.compile(r"(?:a|ae)nderung(?:en)?")
-_UEBERNOMMEN = re.compile(r"(?:u|ue)bernommen|gemergt|gemerged|eingespielt|zusammengef(?:u|ue)hrt")
-_SCHUTZ = re.compile(r"(?:schutz|sicherheits)pr(?:u|ue)fung(?:en)?")
+_WERK_STARTET = re.compile(r"startet|gestartet")
+_SCHUTZ = re.compile(r"schutzpr(?:u|ue)fung(?:en)?")
 _BESTANDEN = re.compile(r"bestanden|erfolgreich|gr(?:u|ue)n|durchlaufen|abgeschlossen|ok")
-# Werkstatt-Paare: (Kernwort, Verb); nur Verb NACH dem Kernwort, höchstens NEAR_WERK Wortteile danach
-WERK_PAARE = (("auftrag", _AUFTRAG, "angenommen", _ANGENOMMEN), ("werkstatt", _WERKSTATT, "werklaeuft", _WERK_LAEUFT),
-              ("aenderung", _AENDERUNG, "uebernommen", _UEBERNOMMEN), ("schutz", _SCHUTZ, "bestanden", _BESTANDEN))
+# Werkstatt-Paare: (Kernwort, Verb); nur Verb NACH dem Kernwort, höchstens NEAR_WERK Wortteile danach. Nur eindeutige
+# Systemformulierungen (Nachprüfung 2026-11-27): „Entwicklungsauftrag … angenommen“, „Werkstatt … startet/gestartet“,
+# „Schutzprüfung … bestanden“; nicht „Auftrag angenommen“, „Werkstatt läuft“ oder „Änderung übernommen“ allein.
+WERK_PAARE = (("auftrag", _AUFTRAG, "angenommen", _ANGENOMMEN), ("werkstatt", _WERKSTATT, "werkstartet", _WERK_STARTET),
+              ("schutz", _SCHUTZ, "bestanden", _BESTANDEN))
 NEAR_WERK = 6
 MAX_PARTS = 4                    # so viele Wortteile werden höchstens zusammengezogen
 NEAR_AFTER, NEAR_BEFORE = 10, 4  # Abstand in Wortteilen zwischen „Freigabe“/„Terminal“ und dem Verb
