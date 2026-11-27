@@ -64,8 +64,10 @@ GIT_TIMEOUT_S = 30
 # es statt des Pakets laden könnte.
 GESCHUETZTE_ORDNER = (
     "src/kushim/safety", "src/kushim/channel", "src/kushim/werkstatt", "src/kushim/net", "src/kushim/claude_cli",
-    "ui/src-tauri", ".claude", "scripts", ".github", "run", "models", "tools", "bin",
+    "ui/src-tauri", ".claude", "scripts", ".github", "run", "models", "tools", "bin", "assets",
 )
+# Ordner, die in JEDER Tiefe samt Inhalt geschützt sind (Konfiguration von Claude Code, Git-Hooks, Editoren, Python-Umgebungen).
+GESCHUETZTE_ORDNER_NAMEN = frozenset({".claude", ".husky", ".githooks", ".vscode", ".idea", ".venv", "venv"})
 GESCHUETZTE_DATEIEN = frozenset({
     "tests/test_ui_rules.py", "tests/test_rules.py", "tests/test_killswitch.py",
     "pyproject.toml", "ui/package.json", "ui/package-lock.json", "ui/vite.config.ts", "ui/index.html", "ui/src/test-setup.ts",
@@ -88,6 +90,9 @@ GESCHUETZTE_NAMEN = (
     re.compile(r"(vite|vitest)\.(config|workspace)\.[^/]*"),
     re.compile(r"config[^/]*\.toml"), re.compile(r"wakewords[^/]*\.toml"),
     re.compile(r"\.git.*"),
+    # Anweisungen und Server für Claude Code, Commit-Hooks, Umgebungsdateien (Sicherheitsprüfung Werkstatt 2026-11-27)
+    re.compile(r"claude(\.local)?\.md"), re.compile(r"\.mcp\.json"), re.compile(r"\.pre-commit-config\.ya?ml"),
+    re.compile(r"\.env.*"),
 )
 
 # Abhängigkeiten: Paketlisten, Lockdateien, Paketarchive, Paketordner.
@@ -238,6 +243,8 @@ def ist_geschuetzt(schluessel: str) -> bool:
         return True
     teile = schluessel.split("/")
     if any(t.startswith(".git") for t in teile):
+        return True
+    if any(t in GESCHUETZTE_ORDNER_NAMEN for t in teile):
         return True
     return any(m.fullmatch(teile[-1]) for m in GESCHUETZTE_NAMEN)
 

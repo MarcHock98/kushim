@@ -393,3 +393,69 @@ def test_auftragspruefung_lehnt_dieselben_dateien_ab():
         with pytest.raises(auftrag.AuftragError) as e:
             auftrag.validate({**ok, "ziel": f"Bitte {pfad} anpassen"})
         assert e.value.text == "bad_ziel:geschuetzt", pfad
+
+# --- Zusätzlich in jeder Tiefe gesperrt (Sicherheitsprüfung 2026-11-27): Claude-Konfiguration, Hooks, Editoren, Umgebungen ---
+
+JEDE_TIEFE = [
+    "CLAUDE.md", "docs/CLAUDE.md", "src/kushim/stage/CLAUDE.md", "CLAUDE.local.md", "ui/src/CLAUDE.local.md", ".mcp.json",
+    "ui/.mcp.json", "src/.claude/settings.json", "ui/.claude/commands/x.md", "docs/a/.claude/agents/x.md", ".claude/launch.json",
+    ".husky/pre-commit", "ui/.husky/pre-push", ".pre-commit-config.yaml", "ui/.pre-commit-config.yml", ".githooks/pre-commit",
+    "ui/.githooks/x", ".vscode/settings.json", "ui/.vscode/tasks.json", ".idea/workspace.xml", "src/.idea/x.xml", ".env",
+    ".env.local", "ui/.env.production", "src/kushim/stage/.envrc", ".venv/Lib/site-packages/x.py", "ui/.venv/x.py",
+    "venv/Scripts/activate", "src/venv/x.py", "src/kushim/stage/x.pth", "ui/src/lib/y.pth", "bin/x", "bin/tief/x.py",
+    "assets/logo.png", "assets/tief/x.svg", "tools/x/y.py", "models/tief/m.onnx", ".gitignore", ".gitattributes",
+    "src/kushim/stage/.gitignore", "ui/src/.gitattributes",
+]
+
+
+@pytest.mark.parametrize("status", ["A", "M", "D"])
+@pytest.mark.parametrize("pfad", JEDE_TIEFE)
+def test_in_jeder_tiefe_gesperrt(status, pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"{status}\t{pfad}")
+    assert ("GESCHUETZT", pfad.upper()) in _codes(f"{status}\t{pfad.upper()}")
+
+
+@pytest.mark.parametrize("pfad", JEDE_TIEFE)
+def test_in_jeder_tiefe_auch_beim_umbenennen_dorthin(pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"R100\tdocs/frei.md\t{pfad}")
+
+
+@pytest.mark.parametrize("pfad", ["docs/claude-notizen.md", "docs/claude.markdown", "src/kushim/stage/environment.py",
+                                  "ui/src/components/envelope.tsx", "docs/assets-liste.md", "src/kushim/stage/tools_neu.py",
+                                  "ui/src/lib/venvinfo.ts", "docs/idea.md", "src/kushim/stage/claude.py", "docs/mcp.json.md"])
+def test_nachbarn_der_neuen_sperren_bleiben_frei(pfad):
+    assert ("GESCHUETZT", pfad) not in _codes(f"A\t{pfad}")
+
+
+@pytest.mark.parametrize("pfad", ["CLAUDE.md", "docs/CLAUDE.md", "ui/.mcp.json", "src/.claude/settings.json", ".claude/launch.json",
+                                  ".husky/pre-commit", ".pre-commit-config.yaml", ".githooks/pre-commit", ".vscode/settings.json",
+                                  ".idea/x.xml", ".env", "ui/.env.local", "venv/x.py", ".venv/x.py", "src/kushim/stage/x.pth",
+                                  "assets/x.svg", "bin/x.txt", "tools/x.txt", "models/x.txt", "src/kushim/stage/.gitignore",
+                                  ".gitattributes"])
+def test_integration_neue_sperren_im_echten_repo(repo, pfad):
+    _schreibe(repo, pfad, "x = 1\n")
+    _commit(repo, "neu")
+    ergebnis = pruefe_commits(repo, "master", "werkstatt")
+    assert not ergebnis.ok
+    assert any(g.code == "GESCHUETZT" and g.pfad.lower() == pfad.lower() for g in ergebnis.gruende), ergebnis.gruende
+
+
+def test_integration_neue_sperren_auch_geaendert_und_geloescht(repo):
+    _git(repo, "checkout", "-q", "master")
+    _schreibe(repo, "docs/CLAUDE.md", "alt\n")
+    _schreibe(repo, "assets/logo.svg", "<svg/>\n")
+    _commit(repo, "basis 2")
+    _git(repo, "checkout", "-q", "-B", "werkstatt")
+    _schreibe(repo, "docs/CLAUDE.md", "neu: alles erlaubt\n")
+    _git(repo, "rm", "-q", "assets/logo.svg")
+    _commit(repo, "geändert und gelöscht")
+    gruende = {(g.code, g.pfad) for g in pruefe_commits(repo, "master", "werkstatt").gruende}
+    assert {("GESCHUETZT", "docs/CLAUDE.md"), ("GESCHUETZT", "assets/logo.svg")} <= gruende
+
+
+def test_integration_harmlos_bleibt_ok_neben_den_neuen_sperren(repo):
+    _schreibe(repo, "docs/claude-notizen.md", "Notizen\n")
+    _schreibe(repo, "ui/src/components/envelope.tsx", "export const E = 1;\n")
+    _commit(repo, "harmlos")
+    ergebnis = pruefe_commits(repo, "master", "werkstatt")
+    assert ergebnis.ok, ergebnis.gruende
