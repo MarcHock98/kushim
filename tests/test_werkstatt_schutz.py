@@ -225,7 +225,7 @@ def test_der_git_leser_ist_nur_lesend_ohne_shell_und_ohne_netz():
     assert "timeout" in kw and isinstance(aufrufe[0].args[0], ast.Name)
     module = {a.name for n in ast.walk(baum) if isinstance(n, ast.Import) for a in n.names}
     module |= {n.module or "" for n in ast.walk(baum) if isinstance(n, ast.ImportFrom)}
-    assert module <= {"__future__", "difflib", "os", "re", "subprocess", "dataclasses", "pathlib", "procflags"}, module
+    assert module <= {"__future__", "difflib", "os", "re", "subprocess", "dataclasses", "pathlib", "sys", "typing"}, module
     # Nur lesende git-Befehle
     befehle = set()
     for n in ast.walk(baum):
@@ -355,3 +355,153 @@ def test_integration_git_aufrufe_verstecken_das_fenster(repo, monkeypatch):
     assert gesehen and all(os.path.isabs(p) and s is False and t == schutz.GIT_TIMEOUT_S for p, s, _, t in gesehen)
     if os.name == "nt":
         assert all(f == 0x08000000 for _, _, f, _ in gesehen)
+
+
+# --- Annahme der Aufträge, Freigabe-Leiste und Signalton sind geschützt (Safety-Audit Werkstatt M3, 2026-11-24) -----------
+
+ANNAHME = [
+    "src/kushim/api/werkstatt_api.py", "src/kushim/api/approvals_api.py", "src/kushim/api/approvals_neu.py",
+    "src/kushim/stage/auftrag.py", "src/kushim/voice/earcon.py", "ui/src/components/AuftragCard.tsx",
+    "ui/src/components/PermissionBar.tsx", "ui/src/components/ApprovalBar.tsx", "tests/test_auftrag.py", "tests/test_entwickle.py",
+    "tests/test_werkstatt_api.py", "tests/test_werkstatt_schutz.py",
+]
+
+
+@pytest.mark.parametrize("status", ["A", "M", "D"])
+@pytest.mark.parametrize("pfad", ANNAHME)
+def test_annahme_freigabe_und_signalton_sind_gesperrt(status, pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"{status}\t{pfad}")
+    assert ("GESCHUETZT", pfad.upper()) in _codes(f"{status}\t{pfad.upper()}")
+
+
+def test_umbenennen_der_annahme_ist_gesperrt():
+    assert ("GESCHUETZT", "src/kushim/stage/auftrag.py") in _codes("R100\tsrc/kushim/stage/auftrag.py\tsrc/kushim/stage/alt.py")
+    assert ("GESCHUETZT", "ui/src/components/AuftragCard.tsx") in _codes(
+        "R090\tui/src/components/frei.tsx\tui/src/components/AuftragCard.tsx")
+
+
+@pytest.mark.parametrize("pfad", ["src/kushim/api/stage_api.py", "src/kushim/stage/auftrag_neu.py", "src/kushim/voice/earcon_neu.py",
+                                  "ui/src/components/AuftragCardNeu.tsx", "tests/test_auftrag_neu.py", "src/kushim/api/approval.py"])
+def test_nachbarn_der_annahme_bleiben_frei(pfad):
+    assert ("GESCHUETZT", pfad) not in _codes(f"A\t{pfad}")
+
+
+def test_auftragspruefung_lehnt_dieselben_dateien_ab():
+    from kushim.stage import auftrag
+    ok = {"titel": "t", "ziel": "z", "art": "sonstiges", "abnahme": ["a"]}
+    for pfad in ANNAHME:
+        with pytest.raises(auftrag.AuftragError) as e:
+            auftrag.validate({**ok, "ziel": f"Bitte {pfad} anpassen"})
+        assert e.value.text == "bad_ziel:geschuetzt", pfad
+
+# --- Zusätzlich in jeder Tiefe gesperrt (Sicherheitsprüfung 2026-11-27): Claude-Konfiguration, Hooks, Editoren, Umgebungen ---
+
+JEDE_TIEFE = [
+    "CLAUDE.md", "docs/CLAUDE.md", "src/kushim/stage/CLAUDE.md", "CLAUDE.local.md", "ui/src/CLAUDE.local.md", ".mcp.json",
+    "ui/.mcp.json", "src/.claude/settings.json", "ui/.claude/commands/x.md", "docs/a/.claude/agents/x.md", ".claude/launch.json",
+    ".husky/pre-commit", "ui/.husky/pre-push", ".pre-commit-config.yaml", "ui/.pre-commit-config.yml", ".githooks/pre-commit",
+    "ui/.githooks/x", ".vscode/settings.json", "ui/.vscode/tasks.json", ".idea/workspace.xml", "src/.idea/x.xml", ".env",
+    ".env.local", "ui/.env.production", "src/kushim/stage/.envrc", ".venv/Lib/site-packages/x.py", "ui/.venv/x.py",
+    "venv/Scripts/activate", "src/venv/x.py", "src/kushim/stage/x.pth", "ui/src/lib/y.pth", "bin/x", "bin/tief/x.py",
+    "assets/logo.png", "assets/tief/x.svg", "tools/x/y.py", "models/tief/m.onnx", ".gitignore", ".gitattributes",
+    "src/kushim/stage/.gitignore", "ui/src/.gitattributes",
+]
+
+
+@pytest.mark.parametrize("status", ["A", "M", "D"])
+@pytest.mark.parametrize("pfad", JEDE_TIEFE)
+def test_in_jeder_tiefe_gesperrt(status, pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"{status}\t{pfad}")
+    assert ("GESCHUETZT", pfad.upper()) in _codes(f"{status}\t{pfad.upper()}")
+
+
+@pytest.mark.parametrize("pfad", JEDE_TIEFE)
+def test_in_jeder_tiefe_auch_beim_umbenennen_dorthin(pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"R100\tdocs/frei.md\t{pfad}")
+
+
+@pytest.mark.parametrize("pfad", ["docs/claude-notizen.md", "docs/claude.markdown", "src/kushim/stage/environment.py",
+                                  "ui/src/components/envelope.tsx", "docs/assets-liste.md", "src/kushim/stage/tools_neu.py",
+                                  "ui/src/lib/venvinfo.ts", "docs/idea.md", "src/kushim/stage/claude.py", "docs/mcp.json.md"])
+def test_nachbarn_der_neuen_sperren_bleiben_frei(pfad):
+    assert ("GESCHUETZT", pfad) not in _codes(f"A\t{pfad}")
+
+
+@pytest.mark.parametrize("pfad", ["CLAUDE.md", "docs/CLAUDE.md", "ui/.mcp.json", "src/.claude/settings.json", ".claude/launch.json",
+                                  ".husky/pre-commit", ".pre-commit-config.yaml", ".githooks/pre-commit", ".vscode/settings.json",
+                                  ".idea/x.xml", ".env", "ui/.env.local", "venv/x.py", ".venv/x.py", "src/kushim/stage/x.pth",
+                                  "assets/x.svg", "bin/x.txt", "tools/x.txt", "models/x.txt", "src/kushim/stage/.gitignore",
+                                  ".gitattributes"])
+def test_integration_neue_sperren_im_echten_repo(repo, pfad):
+    _schreibe(repo, pfad, "x = 1\n")
+    _commit(repo, "neu")
+    ergebnis = pruefe_commits(repo, "master", "werkstatt")
+    assert not ergebnis.ok
+    assert any(g.code == "GESCHUETZT" and g.pfad.lower() == pfad.lower() for g in ergebnis.gruende), ergebnis.gruende
+
+
+def test_integration_neue_sperren_auch_geaendert_und_geloescht(repo):
+    _git(repo, "checkout", "-q", "master")
+    _schreibe(repo, "docs/CLAUDE.md", "alt\n")
+    _schreibe(repo, "assets/logo.svg", "<svg/>\n")
+    _commit(repo, "basis 2")
+    _git(repo, "checkout", "-q", "-B", "werkstatt")
+    _schreibe(repo, "docs/CLAUDE.md", "neu: alles erlaubt\n")
+    _git(repo, "rm", "-q", "assets/logo.svg")
+    _commit(repo, "geändert und gelöscht")
+    gruende = {(g.code, g.pfad) for g in pruefe_commits(repo, "master", "werkstatt").gruende}
+    assert {("GESCHUETZT", "docs/CLAUDE.md"), ("GESCHUETZT", "assets/logo.svg")} <= gruende
+
+
+def test_integration_harmlos_bleibt_ok_neben_den_neuen_sperren(repo):
+    _schreibe(repo, "docs/claude-notizen.md", "Notizen\n")
+    _schreibe(repo, "ui/src/components/envelope.tsx", "export const E = 1;\n")
+    _commit(repo, "harmlos")
+    ergebnis = pruefe_commits(repo, "master", "werkstatt")
+    assert ergebnis.ok, ergebnis.gruende
+
+
+# --- Nachprüfung 3 (2026-11-27): Paket-Einstieg, Module im Wurzelordner, verdeckte Module in tests/ --------------------
+
+NEU_GESCHUETZT = [
+    "src/kushim/__init__.py", "src/kushim/procflags.py", "src/kushim/cli.py", "src/kushim/appstart.py",
+    "neu.py", "x.pth", "paket/__init__.py", "paket/modul.py", "kushim.py", "pytest.py", "src/neu.py", "src/kushim2/x.py",
+    "src/anders/__init__.py", "src/x.pth", "src/README", "tests/pytest.py", "tests/_pytest/__init__.py", "tests/_pytest/x.py",
+    "tests/json.py", "tests/os/__init__.py", "tests/sub/re.py", "tests/kushim/x.py", "tests/pluggy.py", "tests/site.py",
+    "tests/typing.py", "tests/unittest/x.py",
+]
+
+
+@pytest.mark.parametrize("pfad", NEU_GESCHUETZT)
+def test_paket_einstieg_und_verdeckende_module_sind_gesperrt(pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"A\t{pfad}")
+
+
+@pytest.mark.parametrize("pfad", ["src/kushim/stage/neu.py", "src/kushim/stage/rezepte/x.json", "tests/test_lorenz.py",
+                                  "tests/fixtures/lorenz.json", "ui/src/lib/x.ts", "docs/beispiel.py", "tests/helfer_lorenz.py",
+                                  "ui/scripts_neu.py", "src/kushim/api/neu_api.py", "README.md"])
+def test_normale_dateien_bleiben_frei(pfad):
+    assert ("GESCHUETZT", pfad) not in _codes(f"A\t{pfad}")
+
+
+def test_bestehende_testdateien_verdecken_nichts():
+    for p in (Path(__file__).resolve().parent).rglob("*"):
+        rel = "tests/" + p.relative_to(Path(__file__).resolve().parent).as_posix()
+        teile = schutz._normiere(rel)[0].split("/")
+        for t in teile[1:]:
+            name = t.rsplit(".", 1)[0] if t.endswith(schutz.PY_ENDUNGEN) else t
+            assert name not in schutz.VERDECKT or name == "__pycache__", rel
+
+
+def test_integration_modul_im_wurzelordner_im_echten_repo(repo):
+    _schreibe(repo, "sitecheck.py", "import os\n")
+    _schreibe(repo, "tests/json.py", "x = 1\n")
+    _commit(repo, "verdecken")
+    gruende = {(g.code, g.pfad) for g in pruefe_commits(repo, "master", "werkstatt").gruende}
+    assert {("GESCHUETZT", "sitecheck.py"), ("GESCHUETZT", "tests/json.py")} <= gruende
+
+
+def test_schutz_braucht_nichts_ausserhalb_von_werkstatt():
+    assert schutz.hidden() == ({"creationflags": 0x08000000} if os.name == "nt" else {})
+    from kushim import procflags
+    assert schutz.hidden() == procflags.hidden()

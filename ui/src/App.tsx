@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { PermissionBar, type PermissionRequest } from "./components/PermissionBar";
+import { AuftragCard, parseAuftrag, startFehlerText, type Auftrag, type LaufApi, type StartInfo } from "./components/AuftragCard";   // P7 Stufe 2: Entwicklungsauftrag
 import { Core3D } from "./components/Core3D";
 import { FolderPanel } from "./components/FolderPanel";
 import { Dashboard, type DashData } from "./components/Dashboard";
@@ -84,11 +85,24 @@ const isRequest = (x: unknown): x is PermissionRequest => {       // Antwort des
     && typeof r.description === "string" && typeof r.input_preview === "string" && typeof r.summary === "string";
 };
 
+/** `start` aus `werkstatt.decide`: nur {gestartet: true} oder {gestartet: false, fehler: Code}; sonst null (älteres Backend). */
+function parseStart(x: unknown): StartInfo | null {
+  const r = x as Record<string, unknown> | null;
+  if (!r || typeof r !== "object" || typeof r.gestartet !== "boolean") return null;
+  if (r.gestartet) return { gestartet: true };
+  return { gestartet: false, fehler: typeof r.fehler === "string" && /^[a-z_]{1,32}$/.test(r.fehler) ? r.fehler : "intern" };
+}
+
 export function App({ load = defaultLoader }: { load?: Loader }) {
   const [connected, setConnected] = useState(false);
   const [kill, setKill] = useState<boolean | null>(null);
   const [voice, setVoice] = useState<{ active: boolean; state?: AvatarState; level: number; tts: TtsState | null }>({ active: false, level: 0, tts: null });
   const [pending, setPending] = useState<PermissionRequest[]>([]);
+  const [auftraege, setAuftraege] = useState<Auftrag[]>([]);          // Vorschläge von Claude (entwickle), nur per Klick entscheiden
+  const [hiddenDone, setHiddenDone] = useState<string[]>([]);         // ausgeblendete angenommene (nur Anzeige)
+  const [starts, setStarts] = useState<Record<string, StartInfo>>({});  // Ergebnis des Werkstatt-Starts je angenommenem Auftrag
+  const [auftragTry, setAuftragTry] = useState(0);                    // nach einem Fehler: Karte neu aufbauen (Sperre läuft neu)
+  const deciding = useRef(new Set<string>());
   const [toast, setToast] = useState("");
   const [why, setWhy] = useState("");
   const [view, setView] = useState<View>("home");
@@ -212,6 +226,21 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
     return () => { stop = true; clearInterval(id); };
   }, [connected]);
 
+  useEffect(() => {                                     // P7 Stufe 2: Vorschläge für Entwicklungsaufträge (nur anzeigen; entschieden wird per Klick)
+    if (!connected) { setAuftraege([]); return; }
+    let stop = false;
+    const get = async () => {
+      const r = await client.current?.call("werkstatt.get");
+      if (stop || !r?.ok) return;
+      const list = (Array.isArray(r.auftraege) ? r.auftraege : []).map(parseAuftrag).filter((x): x is Auftrag => x !== null);
+      setAuftraege((old) => (old.length === list.length && old.every((o, i) => o.id === list[i].id && o.hash === list[i].hash
+        && o.status === list[i].status) ? old : list));
+    };
+    void get();
+    const id = setInterval(get, 1000);
+    return () => { stop = true; clearInterval(id); };
+  }, [connected]);
+
   useEffect(() => {                                     // Verlauf: nur geänderte Einträge (seit rev), nicht bei verdecktem Fenster
     if (!connected) return;
     let stop = false, busy = false;
@@ -305,7 +334,7 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
   }, [connected]);
 
   useEffect(() => {                                     // Notaus: Bühne abräumen, nichts mehr zeigen
-    if (kill) { setShown(null); setViews([]); }
+    if (kill) { setShown(null); setViews([]); setAuftraege([]); }
   }, [kill]);
 
   const rate = useCallback(async (id: number, rating: 1 | -1) => {
@@ -326,6 +355,44 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
       : "Nichts mehr zu entscheiden (erledigt oder Claude Code nicht erreichbar).");
     setTimeout(() => setToast(""), 5000);
   }, [pending]);
+
+  const decideAuftrag = useCallback(async (x: Auftrag, accept: boolean) => {
+    // Nur per Klick auf der Karte, nur für genau den angezeigten Text (id und Hash), jeder Vorschlag nur einmal gleichzeitig.
+    if (!auftraege.some((o) => o.id === x.id && o.hash === x.hash && o.status === "offen") || deciding.current.has(x.id)) return;
+    deciding.current.add(x.id);
+    const r = await client.current?.call("werkstatt.decide",
+      { id: x.id, hash: x.hash, entscheidung: accept ? "annehmen" : "ablehnen", confirm: true });
+    deciding.current.delete(x.id);
+    if (r?.ok) {
+      setAuftraege((old) => (accept ? old.map((o) => (o.id === x.id ? { ...o, status: "angenommen" as const } : o))
+        : old.filter((o) => o.id !== x.id)));
+      const start = accept ? parseStart(r.start) : null;
+      if (start) setStarts((old) => ({ ...old, [x.id]: start }));
+      setToast(!accept ? "Entwicklungsauftrag abgelehnt und verworfen."
+        : start?.gestartet === false ? `Entwicklungsauftrag angenommen. ${startFehlerText(start.fehler)}`
+        : start?.gestartet ? "Entwicklungsauftrag angenommen. Das Werkstatt-Fenster startet."
+        : "Entwicklungsauftrag angenommen.");
+    } else {
+      const err = r && !r.ok ? r.error : "";
+      setToast(err === "stale" ? "Der Vorschlag hat sich geändert. Bitte neu prüfen."
+        : err === "kill" ? "Notaus ist aktiv. Nichts wurde entschieden."
+        : err === "not_saved" ? "Der Auftrag konnte nicht gespeichert werden. Nichts wurde angenommen."
+        : "Nichts mehr zu entscheiden (erledigt oder Dienst nicht erreichbar).");
+      setAuftragTry((n) => n + 1);                       // Karte neu aufbauen: wieder 700 ms Sperre, Fokus auf Ablehnen
+    }
+    setTimeout(() => setToast(""), 5000);
+  }, [auftraege]);
+
+  const laufApi = useMemo<LaufApi>(() => ({            // Stand und Abbrechen einer Werkstatt (nur aus der angenommenen Karte)
+    status: async (id) => {
+      const r = await client.current?.call("werkstatt.status", { id });
+      return r?.ok ? r : null;
+    },
+    abbrechen: async (id) => {
+      const r = await client.current?.call("werkstatt.abbrechen", { id, confirm: true });
+      return r?.ok && typeof r.abgebrochen === "boolean" ? r.abgebrochen : null;
+    },
+  }), []);
 
   const doKill = useCallback(async () => {
     setKill(true);                                      // sofort sichtbar, das Backend bestätigt beim nächsten Abruf
@@ -361,8 +428,14 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
   const shownView = views.find((v) => v.id === shown) ?? null;
   const state = resolveState({ connected, killActive: kill, backendState: pending.length > 0 ? "asking" : voice.active ? voice.state : undefined });
   const stateView = STATE_VIEW[state];
+  // P7 Stufe 2: eine Karte zur Zeit, nie gleichzeitig mit einer Freigabe von Claude (die hat Vorrang, Claude wartet darauf)
+  const asking = pending.length > 0 && state === "asking";
+  const openAuftraege = auftraege.filter((a) => a.status === "offen");
+  const doneAuftrag = [...auftraege].reverse().find((a) => a.status === "angenommen" && !hiddenDone.includes(a.id)) ?? null;
+  const cardAuftrag = asking || state === "halted" ? null : openAuftraege[0] ?? doneAuftrag;
+  const auftragKey = cardAuftrag ? `${cardAuftrag.id}:${cardAuftrag.hash}:${cardAuftrag.status}:${auftragTry}` : "";
 
-  const NAV: { id: View; label: string; icon: ReactNode }[] = [
+  const NAV:{ id: View; label: string; icon: ReactNode }[] = [
     { id: "home", label: "Start", icon: <IconHome /> },
     { id: "dashboard", label: "Übersicht", icon: <IconOverview /> },
     { id: "memory", label: "Gedächtnis", icon: <IconMemory /> },
@@ -377,7 +450,9 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
       request={pending.length > 0 && state === "asking" ? pending[0] : null} more={pending.length - 1}
       onDecide={(p, a) => void decide(p, a)} onKill={() => void doKill()} onResume={() => void doResume()}
       onBig={toggleCompact} onTop={onTop} onToggleTop={toggleOnTop} usage={usage} tts={voice.active ? voice.tts : null}
-      view={shownView ? { id: shownView.id, titel: shownView.titel } : null} toast={toast} />
+      view={shownView ? { id: shownView.id, titel: shownView.titel } : null} toast={toast}
+      auftrag={cardAuftrag && cardAuftrag.status === "offen" ? cardAuftrag : null} auftragKey={auftragKey}
+      auftragMore={openAuftraege.length - 1} onAuftrag={(x, accept) => void decideAuftrag(x, accept)} />
   ) : null;
   // ----- Ende E2
 
@@ -403,6 +478,12 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
       <main className="view" ref={viewRef} hidden={compact}>
         {!compact && state === "halted" && <HaltedBanner onResume={() => void doResume()} />}
         {!compact && pending.length > 0 && state === "asking" && <PermissionBar request={pending[0]} more={pending.length - 1} onDecide={(p, a) => void decide(p, a)} />}
+        {!compact && cardAuftrag && (
+          <AuftragCard key={auftragKey} auftrag={cardAuftrag} more={cardAuftrag.status === "offen" ? openAuftraege.length - 1 : openAuftraege.length}
+            onDecide={(x, accept) => void decideAuftrag(x, accept)}
+            onHide={() => setHiddenDone((old) => [...old.slice(-20), cardAuftrag.id])}
+            start={starts[cardAuftrag.id] ?? null} lauf={laufApi} />
+        )}
         {!compact && <div className="toast" role="status" aria-live="polite">{toast}</div>}
         {/* E3: Setup-Assistent, Eintrag „Einrichtung“ und Zeile für den eingeschränkten Modus; offen verdeckt er .content per CSS */}
         <SetupHost client={client} connected={connected} kill={kill === true} view={view} />

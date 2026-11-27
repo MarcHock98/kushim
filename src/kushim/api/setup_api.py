@@ -30,6 +30,15 @@ from .protocol import ApiCore, ApiError
 
 MAX_TEXT = 120
 MAX_PHRASE = 60
+
+
+def werkstatt_notaus(root: Path) -> None:
+    """Notaus über die API: auch die Werkstatt beenden (`werkstatt.launch.notaus_alle`, im Hintergrund). Wirft nie."""
+    try:
+        from ..werkstatt import launch
+        launch.notaus_im_hintergrund(root)
+    except Exception:                                 # noqa: BLE001 (der Notaus selbst ist schon gesetzt)
+        pass
 # Pfade (Laufwerk, UNC, Home, absolute Unix-Pfade) und tokenartige Zeichenketten gehören nie in Anzeigetexte.
 _UNSAFE = re.compile(r"[A-Za-z]:[\\/]|\\\\|~[\\/]|(^|\s)/\w|[A-Za-z0-9_+=-]{24,}")
 
@@ -232,6 +241,7 @@ def register_setup(core: ApiCore, root: Path, vault_state: Callable[[], str],
     def kill(_: dict[str, Any]) -> dict[str, Any]:
         killswitch.trigger(root)                      # immer erlaubt: Anhalten ist sicher
         _audit("safety_kill")
+        werkstatt_notaus(root)                        # Werkstatt-Fenster und -Sitzungen beenden (im Hintergrund, wirft nie)
         return {"kill": True}
 
     def resume(payload: dict[str, Any]) -> dict[str, Any]:

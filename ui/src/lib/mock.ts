@@ -69,6 +69,16 @@ export class MockSocket implements Socket {
   rated = new Set<number>();
   ratings: { entry: number; rating: number }[] = [];
   sent: unknown[] = [];
+  /** P7 Stufe 2: Vorschläge wie `werkstatt.get` (src/kushim/api/werkstatt_api.py). `?mock&auftrag` zeigt das Beispiel. */
+  auftraege: MockAuftrag[] = [];
+  /** Wie die Datendatei `run/werkstatt/<id>/auftrag.json`: was angenommen wurde (nur im Mock, nichts startet). */
+  accepted: MockAuftrag[] = [];
+  /** Ergebnis des Werkstatt-Starts nach dem Annehmen (`start` in werkstatt.decide). `?mock&auftrag&werkstatt=startfehler`
+   *  zeigt einen Fehlstart (Sperrregeln fehlen). Im Mock startet nie etwas, nur der Stand wird nachgebildet. */
+  werkstattStart: { gestartet: boolean; fehler?: string } = { gestartet: true };
+  /** Stand je Werkstatt wie `werkstatt.status` (run/werkstatt/<id>/status.json); `?mock&auftrag=lauf` zeigt einen laufenden. */
+  laeufe: Record<string, MockLauf> = {};
+  abbrueche: string[] = [];
 
   /** E2b: Verbrauch wie `usage.get` (alle Felder, wie das Backend sie liefert); null = Dienst kennt usage.get nicht.
    *  Im Browser wählt `?mock&usage=alt` den veralteten Stand und `?mock&usage=keine` „nicht verfügbar“. */
@@ -80,7 +90,14 @@ export class MockSocket implements Socket {
     if (pick === "alt" || pick === "keine") this.usage = usageDemo(pick);
     if (query.has("freigabe")) this.pending = [{ request_id: "demo1", tool_name: "Bash", description: "Tests ausführen (Beispiel)",
       input_preview: "cd ui && npx vitest run", digest: "d".repeat(64), summary: "Claude möchte die Tests ausführen.", truncated: false }];
-    this.setupFromUrl();                                // E3: ?mock&setup (Erststart), ?mock&setup&novoice (ohne Sprachdienst)
+    if (query.has("auftrag")) this.auftraege = [auftragDemo()];       // P7 Stufe 2: Karte „Entwicklungsauftrag“
+    if (query.get("auftrag") === "lauf") {                            // angenommen, Werkstatt läuft seit 7 min und testet
+      const a = auftragDemo({ status: "angenommen" });
+      this.auftraege = [a];
+      this.laeufe[a.id] = laufDemo({ phase: "tests", bestanden: 412, fehlgeschlagen: 0, seit: 7 * 60, alter: 4 });
+    }
+    if (query.get("werkstatt") === "startfehler") this.werkstattStart = { gestartet: false, fehler: "settings" };
+    this.setupFromUrl();                               // E3: ?mock&setup (Erststart), ?mock&setup&novoice (ohne Sprachdienst)
     this.tuningFromUrl();                               // Mikrofon: ?mock&mic=aus (Sprachdienst aus), ?mock&mic=stimme (per Stimme verstellt)
     this.ttsFromUrl();                                  // Stimm-Chip: ?mock&tts=loading|cpu|failed (mit Beispiel „nicht gesprochen“)
     queueMicrotask(() => (this.fail ? this.onerror?.() : this.onopen?.()));
@@ -479,13 +496,94 @@ export class MockSocket implements Socket {
       else if (m.approve && m.confirm !== true) reply = { ok: false, error: "confirm_required" };
       else { this.pending = this.pending.filter((x) => x !== p); reply = { ok: true, result: m.approve ? "allow" : "deny" }; }
     }
-    else if (msg.type === "safety.kill") { this.kill = true; reply = { ok: true, kill: true }; }
+    else if (msg.type === "werkstatt.get") {
+      if (this.kill) this.auftraege = this.auftraege.filter((x) => x.status !== "offen");    // wie das Backend: Notaus verwirft offene
+      reply = { ok: true, auftraege: this.kill ? [] : this.auftraege.map((x) => ({ ...x, abnahme: [...x.abnahme] })) };
+    }
+    else if (msg.type === "werkstatt.decide") {
+      const m = msg as { id?: unknown; hash?: unknown; entscheidung?: unknown; confirm?: unknown };
+      const x = this.auftraege.find((o) => o.id === m.id);
+      if (typeof m.id !== "string" || typeof m.hash !== "string" || (m.entscheidung !== "annehmen" && m.entscheidung !== "ablehnen")) reply = { ok: false, error: "bad_request" };
+      else if (!/^[a-z0-9]{8,16}$/.test(m.id)) reply = { ok: false, error: "bad_id" };
+      else if (m.confirm !== true) reply = { ok: false, error: "confirm_required" };
+      else if (this.kill) reply = { ok: false, error: "kill" };
+      else if (!x) reply = { ok: false, error: "none" };
+      else if (x.status !== "offen") reply = { ok: false, error: "already" };
+      else if (m.hash !== x.hash) reply = { ok: false, error: "stale" };
+      else if (m.entscheidung === "ablehnen") { this.auftraege = this.auftraege.filter((o) => o !== x); reply = { ok: true, status: "abgelehnt", id: x.id }; }
+      else {
+        x.status = "angenommen"; this.accepted.push({ ...x });
+        const start = this.werkstattStart.gestartet ? { gestartet: true } : { gestartet: false, fehler: this.werkstattStart.fehler ?? "intern" };
+        if (start.gestartet) this.laeufe[x.id] = laufDemo({ phase: "plan" });
+        reply = { ok: true, status: "angenommen", id: x.id, start };
+      }
+    }
+    else if (msg.type === "werkstatt.status" || msg.type === "werkstatt.abbrechen") {
+      const m = msg as { id?: unknown; confirm?: unknown };
+      const lauf = typeof m.id === "string" ? this.laeufe[m.id] : undefined;
+      if (typeof m.id !== "string") reply = { ok: false, error: "bad_request" };
+      else if (!/^[a-z0-9]{8,16}$/.test(m.id)) reply = { ok: false, error: "bad_id" };
+      else if (msg.type === "werkstatt.status") reply = lauf ? { ok: true, ...laufWire(m.id, lauf) } : { ok: true, vorhanden: false, laeuft: false };
+      else if (m.confirm !== true) reply = { ok: false, error: "confirm_required" };
+      else {                                                // wie launch.abbrechen: immer erlaubt, auch bei Notaus
+        this.abbrueche.push(m.id);
+        if (lauf && !["gemergt", "abgebrochen", "fehler"].includes(lauf.phase)) Object.assign(lauf, { phase: "abgebrochen", grund: "nutzer", aktualisiert: Date.now() / 1000 });
+        reply = { ok: true, abgebrochen: lauf !== undefined };
+      }
+    }
+    else if (msg.type === "safety.kill") {                  // wie das Backend: Werkstätten abbrechen, nicht gestartete verfallen
+      this.kill = true;
+      for (const l of Object.values(this.laeufe)) if (!["gemergt", "abgebrochen", "fehler"].includes(l.phase)) Object.assign(l, { phase: "abgebrochen", grund: "notaus" });
+      this.auftraege = this.auftraege.filter((x) => x.status !== "angenommen" || this.laeufe[x.id] !== undefined);
+      reply = { ok: true, kill: true };
+    }
     else if (msg.type === "safety.resume") reply = { ok: true, kill: (this.kill = false) };
     else reply = { ok: false, error: "unknown_type" };
     queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(reply) }));
   }
 
   close(): void { this.stopSetupDemo(); queueMicrotask(() => this.onclose?.()); }   // E3: Vorführungs-Intervalle aufräumen
+}
+
+/** P7 Stufe 2: ein Vorschlag wie `werkstatt.get` ihn liefert (alle Felder). */
+export interface MockAuftrag {
+  id: string; titel: string; ziel: string; art: "rezept" | "simulation" | "baustein" | "ansicht" | "sonstiges";
+  abnahme: string[]; hash: string; status: "offen" | "angenommen";
+}
+
+/** Stand einer Werkstatt im Mock (wie status.json, Zeiten in Unix-Sekunden). */
+export interface MockLauf {
+  phase: "plan" | "bauen" | "tests" | "testmanager" | "sicherheit" | "vorschau" | "bereit" | "gemergt" | "abgebrochen" | "fehler";
+  grund: "" | "notaus" | "nutzer" | "fenster" | "werkstatt";
+  gestartet: number; aktualisiert: number; bestanden: number; fehlgeschlagen: number;
+}
+
+export function laufDemo(p: { phase?: MockLauf["phase"]; bestanden?: number; fehlgeschlagen?: number; seit?: number; alter?: number } = {}): MockLauf {
+  const now = Date.now() / 1000;
+  return { phase: p.phase ?? "plan", grund: "", gestartet: now - (p.seit ?? 0), aktualisiert: now - (p.alter ?? 0),
+    bestanden: p.bestanden ?? 0, fehlgeschlagen: p.fehlgeschlagen ?? 0 };
+}
+
+/** Antwort wie `werkstatt.status` (src/kushim/werkstatt/lauf_api.py). */
+function laufWire(id: string, l: MockLauf): Record<string, unknown> {
+  const now = Date.now() / 1000;
+  return { vorhanden: true, laeuft: !["gemergt", "abgebrochen", "fehler"].includes(l.phase), phase: l.phase, grund: l.grund,
+    anzeige: l.phase, branch: `werkstatt/${id}`, gestartet: l.gestartet, aktualisiert: l.aktualisiert,
+    alter_s: Math.max(0, now - l.aktualisiert), tests: { bestanden: l.bestanden, fehlgeschlagen: l.fehlgeschlagen } };
+}
+
+/** Beispiel-Vorschlag (erfundener Text, nur im Mock; der Hash ist ein fester Platzhalter, im Backend ist es SHA-256 des Textes). */
+export function auftragDemo(p: Partial<MockAuftrag> = {}): MockAuftrag {
+  return {
+    id: "a1b2c3d4e5f6", titel: "Simulation: Doppelstern mit Massenübertrag", art: "simulation",
+    ziel: "kushim soll zwei Sterne zeigen, die einander umkreisen, während Masse vom größeren auf den kleineren Stern fließt. "
+      + "Weder ein eingebautes Modell noch sim_eigen deckt den Massenübertrag ab. Neues Rezept unter src/kushim/stage/rezepte/ "
+      + "und eine passende Darstellung in ui/src/components/stage/.",
+    abnahme: ["Die Simulation startet im Fenster und läuft 30 s ohne Abbruch",
+      "Die Gesamtmasse bleibt auf 1 % genau erhalten (Anzeige als Kennwert)",
+      "Neue Tests in tests/test_rezept_doppelstern.py sind grün, alle bestehenden Tests bleiben grün"],
+    hash: "e".repeat(64), status: "offen", ...p,
+  };
 }
 
 /** Beispiel für den Vermerk „nicht gesprochen“ (vollständig wie transcript.get): eine Antwort mit Stimme, dann eine, deren zwei

@@ -237,7 +237,12 @@ kushims Rezeptbuch ist, keine Messung. Die Beschreibung von `zeige` nennt die Ku
 die Parameter mit Grenzen (`lorenz(s:0..50,r:0..100,bb:0..10)`). Offen: Die Oberfläche zeigt bei Rezepten denselben festen Hinweis
 wie bei eigenen Simulationen („nicht geprüft“); ein eigener Hinweis für Rezepte bräuchte eine Änderung in `EigenSimulation.tsx`.
 
-## 4. Stufe 2: Werkstatt (geplant)
+## 4. Stufe 2: Werkstatt (Punkte 1 und 2 gebaut am 2026-11-24, Rest geplant)
+
+Gebaut (Paket „Vorschlag und Annahme“, ohne Start eines Prozesses): `stage/auftrag.py` (Schema, strenge Prüfung, höchstens 5
+offen), Werkzeug `entwickle` im Channel (vorab erlaubt), zweite Prüfung in der Bridge, API `werkstatt.get`/`werkstatt.decide`
+(`api/werkstatt_api.py`, Hash, `confirm`, Notaus; Annehmen schreibt nur `run/werkstatt/<id>/auftrag.json`), Karte
+„Entwicklungsauftrag“ (`AuftragCard.tsx`) und die Ansage mit Signalton „Neuer Entwicklungsauftrag im Fenster. Bitte dort ansehen.“
 
 1. Werkzeug **`entwickle`** (`stage/auftrag.py`): nur ein Vorschlag mit Beschreibung, höchstens 5 offen.
 2. UI-Karte „Annehmen / Ablehnen“: Fokus auf Ablehnen, 700 ms Sperre nach jedem Wechsel, Hash des Auftrags, **nie per Stimme**.

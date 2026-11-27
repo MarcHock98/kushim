@@ -40,6 +40,9 @@ Prüfen und Hilfe
   kushim claude show           Die laufende Claude-Sitzung von kushim wieder in einem Fenster zeigen
   kushim claude folders|add|remove  Sichere Arbeitsordner für Claude verwalten
   kushim claude approvals           Protokoll der Freigaben (Oberfläche)
+  kushim werkstatt status <id>      Stand einer Werkstatt (Phase, Tests, Branch)
+  kushim werkstatt abbrechen <id>   Werkstatt-Fenster beenden (immer erlaubt)
+  kushim werkstatt rueckgaengig <id>  Merge einer Werkstatt per Revert zurücknehmen (fragt im Terminal nach)
   kushim doctor                Prüft, ob alles installiert und eingerichtet ist
   kushim setup                 Stand der Einrichtung: Systemcheck, Mikrofon, Wake Words, Notaus
   kushim help                  Diese Übersicht
@@ -388,6 +391,8 @@ def _api_start(cfg: Config, root, extra=None, level_test=None, tuning=None):
                    audit=store.audit if store else None, claude=ClaudeProbe().get, folders_ok=_folders_ok,
                    load_config=Config.load)
     register_usage(core, root)                         # Verbrauch der kushim-Sitzung (run/usage.json, von der Statuszeile)
+    from .werkstatt.lauf_api import register_werkstatt_lauf
+    register_werkstatt_lauf(core, root)                # Werkstatt: Stand anzeigen, abbrechen (startet nichts)
     from .api.safety_view import register_safety_view
     from .config import LiveConfig
     from .api.folders_api import register_folders
@@ -430,6 +435,63 @@ def _serve(cfg: Config) -> int:
             time.sleep(0.5)
     finally:
         _api_stop(server, store, info)
+    return 0
+
+
+def _werkstatt_notaus_aktion(root):
+    """KillSwitch-Aktion des Sprachprozesses: Werkstatt-Fenster und -Sitzungen beenden (im Hintergrund, wirft nie)."""
+    def aktion() -> None:
+        try:
+            from .werkstatt import launch as werkstatt_launch
+            werkstatt_launch.notaus_im_hintergrund(root)
+        except Exception:                             # noqa: BLE001 (ein Fehler darf die anderen Notaus-Schritte nie aufhalten)
+            pass
+    return aktion
+
+
+def _werkstatt(args, root, eingabe=input) -> int:
+    """`kushim werkstatt status|abbrechen|rueckgaengig <id>`. Rückgängig nur nach einem getippten „ja“ im Terminal."""
+    from .werkstatt import launch, rueckgaengig, status
+    try:
+        wid = status.pruefe_id(args.id)
+    except status.StatusFehler:
+        print("Ungültige Werkstatt-id (nur a-z und 0-9, 8 bis 16 Zeichen).")
+        return 2
+    if args.sub == "status":
+        stand = status.lies(root, wid)
+        if stand is None:
+            print(f"Werkstatt {wid}: kein Stand (nicht gestartet, zu alt oder Datei ungültig).")
+            return 1
+        t = stand["tests"]
+        print(f"Werkstatt {wid}: {stand['anzeige']}, Branch {stand['branch']}, "
+              f"Tests {t['bestanden']} bestanden / {t['fehlgeschlagen']} fehlgeschlagen, "
+              f"zuletzt vor {int(stand['alter_s'])} s.")
+        return 0
+    if args.sub == "abbrechen":
+        if launch.abbrechen(root, wid):
+            print(f"Werkstatt {wid} abgebrochen. Das Fenster schließt sich (oder es zeigt nur noch die beendete Sitzung).")
+            return 0
+        print(f"Werkstatt {wid} ist nicht bekannt.")
+        return 1
+
+    def frage(text: str) -> bool:
+        try:
+            return eingabe(text).strip().lower() == "ja"
+        except (EOFError, OSError):
+            return False
+    try:
+        sha = rueckgaengig.rueckgaengig(root, wid, frage)
+    except rueckgaengig.RevertFehler as e:
+        texte = {"nicht_master": "Der Hauptordner ist nicht auf master.",
+                 "nicht_sauber": "Im Hauptordner gibt es ungespeicherte Änderungen an verfolgten Dateien.",
+                 "kein_branch": f"Den Branch werkstatt/{wid} gibt es nicht.",
+                 "kein_merge": f"Auf master gibt es keinen Merge von werkstatt/{wid}.",
+                 "nicht_bestaetigt": "Nicht bestätigt: nichts geändert.",
+                 "revert": "git revert ist fehlgeschlagen (Konflikt?). Bitte im Hauptordner prüfen: git status",
+                 "git": "git nicht gefunden oder Fehler."}
+        print(texte.get(e.code, e.code))
+        return 1
+    print(f"Revert-Commit {sha[:12]} auf master. Danach kushim neu bauen bzw. neu starten.")
     return 0
 
 
@@ -495,6 +557,11 @@ def _main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-voice", action="store_true", help="nur API und Fenster, ohne Sprachdienst")
     sub.add_parser("serve", help="Backend-API für die Oberfläche (WebSocket nur auf 127.0.0.1); Strg+C beendet")
     sub.add_parser("gpu", help="Grafikkarten anzeigen und wie sie genutzt werden (Einstellung: [gpu] in config.toml)")
+    ws = sub.add_parser("werkstatt", help="Werkstatt: Stand zeigen, abbrechen, Merge rückgängig machen").add_subparsers(
+        dest="sub", required=True)
+    ws.add_parser("status", help="Stand einer Werkstatt anzeigen").add_argument("id")
+    ws.add_parser("abbrechen", help="Werkstatt-Fenster beenden (immer erlaubt)").add_argument("id")
+    ws.add_parser("rueckgaengig", help="Merge per Revert zurücknehmen, nur nach Bestätigung im Terminal").add_argument("id")
     args = p.parse_args(argv)
     if args.cmd == "help":
         print(HELP)
@@ -513,6 +580,8 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
         print(gpu.describe(gpus, plan))
         return 0
+    if args.cmd == "werkstatt":
+        return _werkstatt(args, __import__("pathlib").Path(__file__).resolve().parents[2])
     cfg = Config.load()
 
     root = __import__("pathlib").Path(__file__).resolve().parents[2]
@@ -521,6 +590,12 @@ def _main(argv: list[str] | None = None) -> int:
         if args.cmd == "kill":
             killswitch.trigger(root)
             print("NOTAUS ausgelöst. kushim stoppt. Aufheben mit: kushim resume")
+            try:                                      # Werkstatt-Sitzungen stoppen (der Wächter im startenden Prozess beendet das Fenster)
+                from .werkstatt import launch as werkstatt_launch
+                if werkstatt_launch.notaus_alle(root):
+                    print("Werkstatt beendet.")
+            except Exception:                         # noqa: BLE001 (der Notaus selbst ist schon gesetzt)
+                pass
         else:
             killswitch.clear(root)
             print("Notaus aufgehoben.")
@@ -657,6 +732,11 @@ def _main(argv: list[str] | None = None) -> int:
                                                   whisper_device=plan.whisper_device,
                                                   whisper_index=plan.whisper_index)
             tts = getattr(pipeline, "tts", None)
+            _werk_bridge = getattr(getattr(pipeline, "chat", None), "bridge", None)
+            if _werk_bridge is not None and hasattr(_werk_bridge, "on_kill") and isinstance(getattr(kill, "actions", None), list):
+                kill.actions.append(_werk_bridge.on_kill)       # Notaus: offene Entwicklungsaufträge sofort verwerfen (N4)
+            if isinstance(getattr(kill, "actions", None), list):  # Notaus (fire/poll): auch die Werkstatt-Fenster beenden (M3)
+                kill.actions.append(_werkstatt_notaus_aktion(root))
             pipeline.handle = talklog.timed(pipeline.handle, metrics=lambda: pipeline.metrics)   # Ergebnis, Dauer, Kennzahlen
             raw_ack = ack
 
@@ -747,6 +827,8 @@ def _main(argv: list[str] | None = None) -> int:
                         register_approvals(core, bridge, root, on_decision=_approval_log(cfg))
                         from .api.stage_api import register_stage       # Ansichten von Claude (zeige) für die Bühne
                         register_stage(core, bridge.stage, root)
+                        from .api.werkstatt_api import register_werkstatt    # Vorschläge von Claude (entwickle): nur per Klick annehmen
+                        register_werkstatt(core, bridge.auftraege, root, audit=store.audit if store else None)
                 api = _api_start(cfg, root, extra, level_test=level_test, tuning=tuning)
             loop = TalkLoop(mic, pipeline, kill, wake=wake, ack=ack,
                             flush=mic.flush, new_collector=lambda: utter(wait_ms),

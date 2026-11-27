@@ -16,9 +16,18 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
+import sys
 from pathlib import Path
+from typing import Callable
 
-from ..procflags import hidden
+# Nur Standardbibliothek (Nachprüfung H1): dieses Modul lädt nichts außerhalb von src/kushim/werkstatt/, auch nicht
+# kushim/__init__.py oder procflags.py. Lokale Kopie von procflags.hidden:
+CREATE_NO_WINDOW = 0x08000000
+
+
+def hidden() -> dict:
+    """Hilfsprozess ohne Konsolenfenster (Windows), sonst keine Angaben."""
+    return {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 # --- Feste Codes --------------------------------------------------------------------------------------------------
 
@@ -64,16 +73,33 @@ GIT_TIMEOUT_S = 30
 # es statt des Pakets laden könnte.
 GESCHUETZTE_ORDNER = (
     "src/kushim/safety", "src/kushim/channel", "src/kushim/werkstatt", "src/kushim/net", "src/kushim/claude_cli",
-    "ui/src-tauri", ".claude", "scripts", ".github", "run", "models", "tools", "bin",
+    "ui/src-tauri", ".claude", "scripts", ".github", "run", "models", "tools", "bin", "assets",
 )
+# Ordner, die in JEDER Tiefe samt Inhalt geschützt sind (Konfiguration von Claude Code, Git-Hooks, Editoren, Python-Umgebungen).
+GESCHUETZTE_ORDNER_NAMEN = frozenset({".claude", ".husky", ".githooks", ".vscode", ".idea", ".venv", "venv"})
 GESCHUETZTE_DATEIEN = frozenset({
     "tests/test_ui_rules.py", "tests/test_rules.py", "tests/test_killswitch.py",
     "pyproject.toml", "ui/package.json", "ui/package-lock.json", "ui/vite.config.ts", "ui/index.html", "ui/src/test-setup.ts",
     "install.ps1",
+    # Annahme von Entwicklungsaufträgen, Freigabe-Leiste und Signalton (Safety-Audit Werkstatt M3, 2026-11-24): Kleinschreibung
+    "src/kushim/api/werkstatt_api.py", "src/kushim/stage/auftrag.py", "src/kushim/voice/earcon.py",
+    "ui/src/components/auftragcard.tsx", "ui/src/components/permissionbar.tsx", "ui/src/components/approvalbar.tsx",
+    "tests/test_auftrag.py", "tests/test_entwickle.py", "tests/test_werkstatt_api.py", "tests/test_werkstatt_schutz.py",
+    # Paket-Einstieg und Start von kushim (Nachprüfung H1, 2026-11-27)
+    "src/kushim/__init__.py", "src/kushim/procflags.py", "src/kushim/cli.py", "src/kushim/appstart.py",
 })
+# Wurzelordner, unter denen Python-Dateien liegen dürfen; anderswo (Repo-Wurzel, direkt unter src/, andere Pakete unter
+# src/) verdecken sie Module oder werden beim Start geladen (Nachprüfung M2).
+PY_WURZELN = frozenset({"src", "tests", "ui", "docs"})
+PY_ENDUNGEN = (".py", ".pyw", ".pyi", ".pth")
+# Namen, die in tests/ Module verdecken würden (pytest legt Testordner vorn in sys.path)
+VERDECKT = frozenset({n.lower() for n in sys.stdlib_module_names}) | frozenset({
+    "pytest", "_pytest", "py", "pluggy", "iniconfig", "packaging", "kushim", "setuptools", "pkg_resources",
+    "_distutils_hack", "pip", "numpy", "site", "sitecustomize", "usercustomize"})
 GESCHUETZTE_MUSTER = (
     re.compile(r"tests/test_no_egress[^/]*\.py"),
     re.compile(r"tests/test_werkstatt_[^/]*\.py"),
+    re.compile(r"src/kushim/api/approvals[^/]*\.py"),
 )
 # Dateinamen, die in jeder Tiefe geschützt sind: Test-Sammlung und -Konfiguration, Start-Hooks von Python, Vite/Vitest,
 # kushim-Konfiguration, alles, was mit `.git` beginnt (.gitignore, .gitattributes, .gitmodules, ein `.git`-Ordner).
@@ -83,6 +109,9 @@ GESCHUETZTE_NAMEN = (
     re.compile(r"(vite|vitest)\.(config|workspace)\.[^/]*"),
     re.compile(r"config[^/]*\.toml"), re.compile(r"wakewords[^/]*\.toml"),
     re.compile(r"\.git.*"),
+    # Anweisungen und Server für Claude Code, Commit-Hooks, Umgebungsdateien (Sicherheitsprüfung Werkstatt 2026-11-27)
+    re.compile(r"claude(\.local)?\.md"), re.compile(r"\.mcp\.json"), re.compile(r"\.pre-commit-config\.ya?ml"),
+    re.compile(r"\.env.*"),
 )
 
 # Abhängigkeiten: Paketlisten, Lockdateien, Paketarchive, Paketordner.
@@ -234,6 +263,18 @@ def ist_geschuetzt(schluessel: str) -> bool:
     teile = schluessel.split("/")
     if any(t.startswith(".git") for t in teile):
         return True
+    if any(t in GESCHUETZTE_ORDNER_NAMEN for t in teile):
+        return True
+    ist_py = teile[-1].endswith(PY_ENDUNGEN)
+    if ist_py and (len(teile) == 1 or teile[0] not in PY_WURZELN):
+        return True                                  # .py im Wurzelordner oder in einem neuen Paket dort
+    if teile[0] == "src" and (len(teile) == 2 or teile[1] != "kushim"):
+        return True                                  # direkt unter src/ oder ein anderes Paket neben src/kushim
+    if teile[0] == "tests":
+        for t in teile[1:]:
+            name = t.rsplit(".", 1)[0] if t.endswith(PY_ENDUNGEN) else t
+            if name in VERDECKT:
+                return True                          # tests/pytest.py, tests/_pytest/, tests/json.py …
     return any(m.fullmatch(teile[-1]) for m in GESCHUETZTE_NAMEN)
 
 
@@ -467,11 +508,27 @@ def _git_programm() -> str | None:
     return None
 
 
+_FRIST: Callable[[], float] | None = None          # Restzeit in Sekunden für alle git-Aufrufe (nur `mit_frist`)
+
+
+def mit_frist(rest: Callable[[], float], fn: Callable[..., object], *args: object, **kw: object) -> object:
+    """Ruft `fn` auf; jeder git-Aufruf darin wartet höchstens die Restzeit `rest()` (Gesamtlimit, z. B. im Hook)."""
+    global _FRIST
+    alt, _FRIST = _FRIST, rest
+    try:
+        return fn(*args, **kw)
+    finally:
+        _FRIST = alt
+
+
 def _git(programm: str, repo: Path, args: list[str], eingabe: bytes | None = None, codes: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
+    zeit = GIT_TIMEOUT_S if _FRIST is None else min(GIT_TIMEOUT_S, _FRIST())
+    if zeit <= 0:
+        raise RuntimeError("git")                    # Gesamtlimit erreicht
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1"})
     befehl = [programm, "--no-pager", "-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-C", str(repo), *args]
-    r = subprocess.run(befehl, input=eingabe, capture_output=True, timeout=GIT_TIMEOUT_S, check=False, shell=False,
+    r = subprocess.run(befehl, input=eingabe, capture_output=True, timeout=zeit, check=False, shell=False,
                        cwd=str(repo), env=env, **hidden())
     if r.returncode not in codes:
         raise RuntimeError("git")
@@ -555,3 +612,33 @@ def pruefe_commits(repo: str | os.PathLike[str], base: str, head: str) -> Ergebn
         return pruefe(roh_text, num_text, dateien)
     except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError, ValueError):
         return Ergebnis(False, (Grund(GIT_FEHLER),))
+
+
+# --- Kommandozeile (nur lesend) -------------------------------------------------------------------------------------
+
+HILFE = "Aufruf: python -P -m kushim.werkstatt.schutz [--repo ORDNER] <base> <head>   (base muss Vorfahr von head sein)"
+
+
+def main(argv: list[str]) -> int:
+    """Prüft `base..head` und schreibt das Ergebnis: `OK` (Rückgabe 0) oder `ABGELEHNT` mit je einer Zeile `CODE pfad`
+    (Rückgabe 1). Falscher Aufruf: Rückgabe 2. Liest nur (gleicher git-Leser wie `pruefe_commits`), ändert nichts.
+    Die Werkstatt ruft das vor dem Merge mit `master werkstatt/<id>` und danach mit `<alter master> master` auf."""
+    args = list(argv)
+    repo = "."
+    if len(args) >= 2 and args[0] == "--repo":
+        repo, args = args[1], args[2:]
+    if len(args) != 2 or any(a.startswith("-") for a in args):
+        print(HILFE)
+        return 2
+    ergebnis = pruefe_commits(repo, args[0], args[1])
+    if ergebnis.ok:
+        print("OK")
+        return 0
+    print("ABGELEHNT")
+    for grund in ergebnis.gruende:
+        print(str(grund))
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
