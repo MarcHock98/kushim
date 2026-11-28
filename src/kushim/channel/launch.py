@@ -10,14 +10,23 @@ sich kushim die Sitzungs-ID (`run/claude-session.txt`), beendet die Sitzung, wen
 Umgebung: `clean_env()` (keine fremden Schlüssel) plus `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (keine Telemetrie) und
 `CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF=1` (Channel-Schalter aus dem lokalen Zwischenspeicher, siehe `claude_env`).
 Modell und Aufwand: `--model sonnet --effort high` (config.toml [claude] model/effort, fester Satz, leer = Standard).
-Agenten-Übersicht: `--settings run/kushim-hooks.json`, bei jedem Start neu erzeugt (`write_hook_settings`). Die Datei enthält NUR
-Hooks (keine Freigaben, keine anderen Einstellungen): `PreToolUse`, `PostToolUse` und `PostToolUseFailure` mit dem matcher
+Agenten-Übersicht: `--settings run/kushim-hooks.json`, bei jedem Start neu erzeugt (`write_hook_settings`). Die Datei gibt NIE
+etwas frei: sie enthält genau `hooks`, `permissions` (nur `deny`) und `disableClaudeAiConnectors: true` (keine Konnektoren des
+claude.ai-Kontos). Die deny-Regeln (`Edit(pfad)`, gilt in Claude Code für alle Bearbeitungswerkzeuge) verbieten das Bearbeiten von `<root>/run/**` und
+`<arbeitsordner>/.claude/settings*.json` (die eigene Sperre), wahlweise auch `<root>/src/kushim/channel/**` (`deny_regeln`).
+Hooks: `PreToolUse`, `PostToolUse` und `PostToolUseFailure` mit dem matcher
 `Agent|Task` rufen `channel/agent_hook.py` mit kushims Python und `-I` auf (Exec-Form, keine Shell, absolute Pfade). Das Skript
 hängt je Start und Ende eines Unter-Agenten eine Zeile an `run/agents.jsonl` an; `launch` leert die Datei bei jedem Start.
 Sperre für Unter-Agenten: ein zweiter `PreToolUse`-Eintrag mit dem matcher `mcp__nutzer__.*` ruft `channel/kanal_hook.py` auf
-(gleiche Exec-Form). Er endet mit 2 (gesperrt), sobald die Eingabe ein `agent_id` trägt (Aufruf aus einem Unter-Agenten) oder
-nicht lesbar ist; nur im Hauptfaden endet er still mit 0. Vor dem Start prüft `kanal_hook_selbsttest` das am echten Prozess;
-schlägt das fehl, startet die Sitzung nicht (`HookFehler`).
+(gleiche Exec-Form); der Hook-Eintrag selbst trägt `"onFailure": "block"` (startet der Hook nicht, endet er anders oder läuft
+er in die Zeitgrenze, blockiert Claude Code den Aufruf). Das Feld wirkt nur AM HOOK, nicht am Matcher-Eintrag: am 2026-11-28
+an Claude Code 2.1.329 nachgewiesen (am Matcher lief der Aufruf trotz Fehler durch). Ältere Versionen ignorieren das Feld. Er endet mit 2 (gesperrt), sobald die Eingabe ein
+`agent_id` trägt (Aufruf aus einem Unter-Agenten) oder nicht lesbar ist; nur im Hauptfaden endet er still mit 0. Vor dem Start
+prüft `kanal_hook_selbsttest` das am echten Prozess; schlägt das fehl, startet die Sitzung nicht (`HookFehler`). Ebenso nicht,
+wenn eine Quelle (`einstellungs_quellen`: Nutzer, Projekt, verwaltete Dateien, `managed-settings.d`, Registry) `disableAllHooks`
+auf true setzt, oder eine verwaltete Quelle `allowManagedHooksOnly` (`pruefe_hook_einstellungen`); `claude_env` lässt die
+Variablen ENV_OHNE weg (`CLAUDE_CODE_SIMPLE` und weitere, die Hooks abschalten). Der Kanal-Hook hat eine eigene Zeitgrenze
+(KANAL_HOOK_TIMEOUT_S, 30 s).
 """
 from __future__ import annotations
 
@@ -29,8 +38,9 @@ import sys
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, NamedTuple
 
+from .. import rufname
 from ..claude_cli.base import clean_env
 from ..procflags import hidden
 
@@ -54,6 +64,9 @@ KANAL_HOOK = Path(__file__).resolve().with_name("kanal_hook.py")   # sperrt mcp_
 AGENT_MATCHER = "Agent|Task"
 AGENT_HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 AGENT_HOOK_TIMEOUT_S = 5                       # Claude Code bricht den Hook spätestens hier ab; das Skript endet nach 2 s selbst
+# Eigene, größere Zeitgrenze für den Kanal-Hook: bricht Claude Code ihn selbst ab (z. B. Python startet wegen eines
+# Virenscanners langsam), läuft der Aufruf weiter, die Sperre wäre offen. Das Skript endet weiter nach 2 s selbst mit 2.
+KANAL_HOOK_TIMEOUT_S = 30
 KANAL_MATCHER = "mcp__nutzer__.*"              # alle Werkzeuge des Sprachkanals (SERVER_NAME)
 KANAL_HOOK_TEST_TIMEOUT_S = 20
 CREATE_NEW_CONSOLE = 0x00000010               # Windows: Claude bekommt ein eigenes, sichtbares Terminalfenster
@@ -71,18 +84,30 @@ NOTICES: "deque[str]" = deque(maxlen=5)
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
-def mcp_config(python: str = sys.executable) -> dict[str, Any]:
-    """Genau ein Server: der Sprachkanal unter SERVER_NAME (kein alter Name daneben)."""
-    return {"mcpServers": {SERVER_NAME: {"command": python, "args": ["-m", "kushim.channel"]}}}
+def _checked_name(name: Any) -> str:
+    """Rufname nach erneuter Prüfung mit `rufname.check`; ungültig oder Fehler beim Prüfen: `kushim`."""
+    try:
+        checked = rufname.check(name)
+    except Exception:
+        return rufname.DEFAULT
+    return rufname.DEFAULT if checked.lower() == rufname.DEFAULT else checked
 
 
-def write_mcp_config(root: Path, python: str = sys.executable) -> Path:
+def mcp_config(python: str = sys.executable, name: str = rufname.DEFAULT) -> dict[str, Any]:
+    """Genau ein Server: der Sprachkanal unter SERVER_NAME (kein alter Name daneben). Mit eigenem (geprüftem) Rufnamen
+    kommt `--rufname <Name>` dazu; mit `kushim` oder einem ungültigen Namen genau der Eintrag ohne Rufnamen."""
+    n = _checked_name(name)
+    args = ["-m", "kushim.channel"] + ([] if n == rufname.DEFAULT else ["--rufname", n])
+    return {"mcpServers": {SERVER_NAME: {"command": python, "args": args}}}
+
+
+def write_mcp_config(root: Path, python: str = sys.executable, name: str = rufname.DEFAULT) -> Path:
     """Schreibt `run/kushim-mcp.json` bei jedem Start komplett neu (atomar). Was vorher darin stand, etwa der alte
     Servername "kushim" von vor 2026-11-28, wird nie gelesen oder übernommen, sondern ersetzt."""
     path = root / CONFIG
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(mcp_config(python), indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(mcp_config(python, _checked_name(name)), indent=2), encoding="utf-8")
     os.replace(tmp, path)
     return path
 
@@ -91,19 +116,174 @@ class HookFehler(RuntimeError):
     """Der Selbsttest der Kanal-Sperre ist fehlgeschlagen: die kushim-Sitzung startet nicht."""
 
 
-def _hook_entry(python: str, script: Path) -> dict[str, Any]:
+def _hook_entry(python: str, script: Path, timeout: int = AGENT_HOOK_TIMEOUT_S) -> dict[str, Any]:
     return {"type": "command", "command": str(Path(python).absolute()).replace("\\", "/"),
-            "args": ["-I", str(Path(script).resolve()).replace("\\", "/")], "timeout": AGENT_HOOK_TIMEOUT_S}
+            "args": ["-I", str(Path(script).resolve()).replace("\\", "/")], "timeout": timeout}
 
 
-def hook_settings(python: str = sys.executable, script: Path = AGENT_HOOK, kanal: Path = KANAL_HOOK) -> dict[str, Any]:
-    """Nur Hooks: absoluter Pfad zu Python und zum Skript, `-I`, keine Shell (Exec-Form mit `args`). Keine `permissions`, kein
-    `allow`: die Datei kann nichts freigeben. Der Agenten-Hook gibt nie Text aus und endet immer mit 0; der Kanal-Hook
-    (`PreToolUse`, matcher KANAL_MATCHER) gibt nie stdout aus und endet mit 0 (Hauptfaden) oder 2 (gesperrt)."""
+KUSHIM_ROOT = Path(__file__).resolve().parents[3]   # Repo-Wurzel (src/kushim/channel/launch.py), Standard für `root`
+# Bearbeitungswerkzeuge, denen die deny-Regeln der Sitzung die eigene Sperre verbieten (gilt auch für Unter-Agenten).
+# Nur `Edit`: Claude Code 2.1.329 wertet Pfadregeln allein an `Edit(pfad)` aus ("Edit rules cover all file-editing tools") und
+# meldet `Write(pfad)`, `MultiEdit(pfad)`, `NotebookEdit(pfad)` bei jedem Start als wirkungslos. Am 2026-11-28 nachgewiesen:
+# mit der Edit-Regel wird auch ein Write nach run/ abgelehnt.
+DENY_WERKZEUGE = ("Edit",)
+_LAUFWERK = re.compile(r"^([A-Za-z]):(/.*)$")
+
+
+def _deny_formen(pfad: Path, muster: str) -> list[str]:
+    """Absoluter Pfad mit Vorwärtsstrichen als Pfadmuster für permissions (`//` = absolut). Mit Laufwerksbuchstaben in beiden
+    Schreibweisen `//C:/…` und `//c/…` (welche Claude Code unter Windows erwartet, ist nicht belegt)."""
+    basis = str(Path(pfad).resolve()).replace("\\", "/").rstrip("/")
+    m = _LAUFWERK.match(basis + "/")
+    if m:
+        rest = m.group(2).rstrip("/")
+        formen = [f"//{m.group(1).upper()}:{rest}/{muster}", f"//{m.group(1).lower()}{rest}/{muster}"]
+    else:
+        formen = ["//" + basis.lstrip("/") + "/" + muster]
+    return list(dict.fromkeys(formen))
+
+
+def deny_regeln(root: Path, folder: Path | None = None, kanal_code: bool = False) -> list[str]:
+    """deny-Regeln der kushim-Sitzung: die Bearbeitungswerkzeuge (DENY_WERKZEUGE) dürfen `<root>/run/**` (Hook-Datei,
+    MCP-Konfiguration, Sitzungsdaten) und `<folder>/.claude/settings*.json` (nur, wenn `folder` bekannt ist) nicht ändern.
+    `kanal_code=True` sperrt zusätzlich `<root>/src/kushim/channel/**` (Standard aus; Entscheidung des Nutzers offen)."""
+    muster = _deny_formen(Path(root) / "run", "**")
+    if folder is not None:
+        muster += _deny_formen(Path(folder) / ".claude", "settings*.json")
+    if kanal_code:
+        muster += _deny_formen(Path(root) / "src" / "kushim" / "channel", "**")
+    muster = list(dict.fromkeys(muster))
+    return [f"{werkzeug}({m})" for werkzeug in DENY_WERKZEUGE for m in muster]
+
+
+def hook_settings(python: str = sys.executable, script: Path = AGENT_HOOK, kanal: Path = KANAL_HOOK,
+                  root: Path = KUSHIM_ROOT, folder: Path | None = None, kanal_code: bool = False) -> dict[str, Any]:
+    """Genau die Schlüssel `hooks`, `permissions` (nur `deny`) und `disableClaudeAiConnectors` (true). Kein `allow`, kein
+    `ask`, kein `defaultMode`: die Datei kann nichts freigeben, nur verbieten. Hooks: absoluter Pfad zu Python und zum Skript,
+    `-I`, keine Shell (Exec-Form mit `args`). Der Agenten-Hook gibt nie Text aus und endet immer mit 0; der Kanal-Hook
+    (`PreToolUse`, matcher KANAL_MATCHER, `onFailure: block` am Hook selbst) gibt nie stdout aus und endet mit 0 (Hauptfaden) oder 2
+    (gesperrt). deny-Regeln: `deny_regeln(root, folder, kanal_code)`."""
     hooks: dict[str, Any] = {event: [{"matcher": AGENT_MATCHER, "hooks": [_hook_entry(python, script)]}]
                              for event in AGENT_HOOK_EVENTS}
-    hooks["PreToolUse"].append({"matcher": KANAL_MATCHER, "hooks": [_hook_entry(python, kanal)]})
-    return {"hooks": hooks}
+    hooks["PreToolUse"].append({"matcher": KANAL_MATCHER,        # onFailure gehört an den Hook (am Matcher wirkungslos)
+                                "hooks": [{**_hook_entry(python, kanal, KANAL_HOOK_TIMEOUT_S), "onFailure": "block"}]})
+    return {"hooks": hooks, "permissions": {"deny": deny_regeln(root, folder, kanal_code)},
+            "disableClaudeAiConnectors": True}
+
+
+# Mit `disableAllHooks` (jede Quelle) oder `allowManagedHooksOnly` (nur aus verwalteten Quellen wirksam) würde Claude Code
+# die Hooks aus `--settings` nicht ausführen (dann wäre die Kanal-Sperre offen).
+HOOK_AUS_SCHLUESSEL = ("disableAllHooks", "allowManagedHooksOnly")
+HOOK_AUS_UEBERALL = ("disableAllHooks",)
+# Verwaltete Einstellungen unter Windows (belegt: Program Files; ProgramData wird zusätzlich gelesen, schadet nicht).
+MANAGED_SETTINGS = (Path("C:/Program Files/ClaudeCode/managed-settings.json"),
+                    Path("C:/ProgramData/ClaudeCode/managed-settings.json"))
+MANAGED_SETTINGS_DIRS = (Path("C:/Program Files/ClaudeCode/managed-settings.d"),
+                         Path("C:/ProgramData/ClaudeCode/managed-settings.d"))
+# Registry: Wert `Settings` (Text mit JSON) unter diesen Schlüsseln, nur lesend.
+REGISTRY_ORTE = (("HKLM", r"SOFTWARE\Policies\ClaudeCode"), ("HKCU", r"SOFTWARE\Policies\ClaudeCode"))
+REGISTRY_WERT = "Settings"
+
+
+class Quelle(NamedTuple):
+    """Eine Einstellungsquelle: `name` ist der Pfad (Datei) oder der Registry-Ort (nur für die Meldung); `text` ist der
+    gelesene Registry-Wert, bei Dateien None (dann wird `name` gelesen). `verwaltet`: verwaltete Quelle (Richtlinie)."""
+    name: Path | str
+    verwaltet: bool
+    text: str | None = None
+
+
+def einstellungs_dateien(folder: Path, home: Path | None = None, env: dict[str, str] | None = None) -> list[Path]:
+    """Die nicht verwalteten Einstellungsdateien, die Claude Code für eine Sitzung im Ordner `folder` lesen kann: Nutzer
+    (`~/.claude`, dazu `CLAUDE_CONFIG_DIR`, falls gesetzt) und Projekt (`.claude/settings.json`, `.claude/settings.local.json`).
+    Die verwalteten liefert `verwaltete_dateien`."""
+    home = Path.home() if home is None else Path(home)
+    src = os.environ if env is None else env
+    dateien = [home / ".claude" / "settings.json"]
+    cfg = (src.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if cfg:
+        dateien.append(Path(cfg) / "settings.json")
+    dateien += [Path(folder) / ".claude" / "settings.json", Path(folder) / ".claude" / "settings.local.json"]
+    return dateien
+
+
+def verwaltete_dateien(managed: Iterable[Path] = MANAGED_SETTINGS,
+                       managed_dirs: Iterable[Path] = MANAGED_SETTINGS_DIRS) -> list[Path]:
+    """Verwaltete Dateien: `managed` und alle `*.json` in den Ordnern `managed_dirs` (sortiert). Fehlt ein Ordner oder ist er
+    nicht lesbar, trägt er nichts bei."""
+    dateien = [Path(p) for p in managed]
+    for ordner in managed_dirs:
+        try:
+            dateien += sorted(p for p in Path(ordner).iterdir() if p.name.lower().endswith(".json"))
+        except OSError:
+            continue
+    return dateien
+
+
+def registry_lesen(hive: str, schluessel: str, wert: str) -> str | None:
+    """Liest einen Registry-Wert nur lesend (`winreg`, Standardbibliothek). Text oder None: nicht Windows, Schlüssel oder Wert
+    fehlt, anderer Typ als Text, jeder Fehler."""
+    try:
+        import winreg  # type: ignore[import-not-found]
+        basis = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}[hive]
+        with winreg.OpenKey(basis, schluessel, 0, winreg.KEY_READ) as k:
+            daten, _typ = winreg.QueryValueEx(k, wert)
+    except Exception:                               # noqa: BLE001 (still: nichts gesetzt)
+        return None
+    return daten if isinstance(daten, str) else None
+
+
+def registry_quellen(lesen: Callable[[str, str, str], Any] = registry_lesen) -> list[Quelle]:
+    """Die Registry-Werte REGISTRY_ORTE/REGISTRY_WERT als verwaltete Quellen. `lesen` ist austauschbar (Tests); wirft es oder
+    liefert es keinen Text, gilt der Ort als nicht gesetzt."""
+    quellen = []
+    for hive, schluessel in REGISTRY_ORTE:
+        try:
+            text = lesen(hive, schluessel, REGISTRY_WERT)
+        except Exception:                           # noqa: BLE001
+            text = None
+        if isinstance(text, str):
+            quellen.append(Quelle(f"{hive}\\{schluessel}\\{REGISTRY_WERT}", True, text))
+    return quellen
+
+
+def einstellungs_quellen(folder: Path, home: Path | None = None, env: dict[str, str] | None = None,
+                         managed: Iterable[Path] = MANAGED_SETTINGS, managed_dirs: Iterable[Path] = MANAGED_SETTINGS_DIRS,
+                         registry: Callable[[str, str, str], Any] = registry_lesen) -> list[Quelle]:
+    """Alle Quellen für die Prüfung: Nutzer und Projekt (nicht verwaltet), dann verwaltete Dateien und Registry."""
+    return ([Quelle(p, False) for p in einstellungs_dateien(folder, home, env)]
+            + [Quelle(p, True) for p in verwaltete_dateien(managed, managed_dirs)]
+            + registry_quellen(registry))
+
+
+def hooks_abgeschaltet(quellen: Iterable[Quelle | Path]) -> tuple[Path | str, str] | None:
+    """Rein und nur lesend: (Quelle, Schlüssel) der ersten Quelle, in der oben `disableAllHooks` (jede Quelle) oder
+    `allowManagedHooksOnly` (nur verwaltete Quellen) auf `true` steht, sonst None. Ein bloßer Pfad gilt als nicht verwaltet.
+    Fehlende, unlesbare oder kaputte Quellen gelten als "nichts gesetzt"; ein gleichnamiger Schlüssel tiefer zählt nicht.
+    Vom Inhalt wird nichts zurückgegeben oder ausgegeben, nur Quelle und Schlüsselname."""
+    for q in quellen:
+        if not isinstance(q, Quelle):
+            q = Quelle(Path(q), False)
+        try:
+            roh = Path(q.name).read_text(encoding="utf-8-sig") if q.text is None else q.text
+            data = json.loads(roh[1:] if roh.startswith("\ufeff") else roh)
+        except (OSError, ValueError, RecursionError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        for schluessel in (HOOK_AUS_SCHLUESSEL if q.verwaltet else HOOK_AUS_UEBERALL):
+            if data.get(schluessel) is True:
+                return q.name, schluessel
+    return None
+
+
+def pruefe_hook_einstellungen(quellen: Iterable[Quelle | Path]) -> None:
+    """HookFehler, wenn eine Quelle Claude Code anweist, die Hooks nicht auszuführen (Sitzung startet nicht)."""
+    fund = hooks_abgeschaltet(quellen)
+    if fund is not None:
+        quelle, schluessel = fund
+        raise HookFehler(f"in {quelle} steht \"{schluessel}\": true, damit würde Claude Code die Kanal-Sperre nicht ausführen. "
+                         f"Entferne den Eintrag oder setze ihn auf false")
 
 
 def kanal_hook_selbsttest(python: str = sys.executable, script: Path = KANAL_HOOK,
@@ -128,12 +308,15 @@ def kanal_hook_selbsttest(python: str = sys.executable, script: Path = KANAL_HOO
             raise HookFehler(f"Kanal-Sperre arbeitet nicht wie erwartet (Probe {fall}: Exit {code}, erwartet {erwartet})")
 
 
-def write_hook_settings(root: Path, python: str = sys.executable) -> Path:
-    """Schreibt `run/kushim-hooks.json` bei jedem Start komplett neu (atomar); nichts aus einer alten Datei wird übernommen."""
+def write_hook_settings(root: Path, python: str = sys.executable, folder: Path | None = None,
+                        kanal_code: bool = False) -> Path:
+    """Schreibt `run/kushim-hooks.json` bei jedem Start komplett neu (atomar); nichts aus einer alten Datei wird übernommen.
+    `folder`: Arbeitsordner der Sitzung (für die deny-Regel auf `.claude/settings*.json`)."""
     path = root / HOOK_SETTINGS
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(hook_settings(python), indent=2), encoding="utf-8")
+    data = hook_settings(python, root=root, folder=folder, kanal_code=kanal_code)
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, path)
     return path
 
@@ -193,8 +376,16 @@ def visible(argv: list[str]) -> list[str]:
     return ["cmd.exe", "/k", "title", WINDOW_TITLE, "&", *argv]
 
 
+# Variablen, mit denen Claude Code Hooks aus eigenen Dateien abschalten oder die Sitzung einschränken kann (dann wäre die
+# Kanal-Sperre offen). Gezielt diese, nicht pauschal alle CLAUDE_CODE_*.
+ENV_OHNE = frozenset({"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_PERSONAL_HOOKS_OFF",
+                      "CLAUDE_CODE_RESTRICT_PERSONAL_CONFIG", "CLAUDE_CODE_RESTRICTED", "CLAUDE_CODE_DISABLE_HOOK_FORWARDING"})
+
+
 def claude_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    env = clean_env(base)
+    # Ohne ENV_OHNE (Groß- und Kleinschreibung egal): etwa im einfachen Modus führte Claude Code die Hooks aus `--settings`
+    # nicht aus. Nur hier (kushim-Sitzung: Start, attach, stop); `clean_env` für andere Aufrufer bleibt unverändert.
+    env = {k: v for k, v in clean_env(base).items() if k.upper() not in ENV_OHNE}
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     # Ohne Telemetrie lädt Claude Code keine Funktionsschalter, und der Schalter für Channels gilt als aus ("channels feature
     # is not currently available", alle kushim-Sitzungen bis 2026-11-23). Diese Variable lässt Claude Code die lokal
@@ -206,18 +397,21 @@ def claude_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subprocess.Popen,
            model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-           hook_test: Callable[[], None] | None = None) -> Any:
+           hook_test: Callable[[], None] | None = None, name: str = rufname.DEFAULT) -> Any:
     """Startet Claude Code mit dem Channel im Ordner `folder` in einem eigenen Fenster (bewusst sichtbar: das ist die Oberfläche).
     Gibt den Fensterprozess zurück; seine Sitzungs-ID steht danach in `run/claude-session.txt`.
-    `hook_test`: Selbsttest der Kanal-Sperre; mit dem echten Popen immer `kanal_hook_selbsttest` (nicht abschaltbar), Tests
-    mit einem Ersatz-Popen setzen ihn selbst. Wirft HookFehler, bevor irgendetwas gestartet wird."""
+    `hook_test`: Selbsttest der Kanal-Sperre; mit dem echten Popen immer `kanal_hook_selbsttest` und danach
+    `pruefe_hook_einstellungen` für die Einstellungsdateien von `folder` (beides nicht abschaltbar), Tests mit einem
+    Ersatz-Popen setzen ihn selbst. Wirft HookFehler, bevor irgendetwas gestartet wird."""
     argv_check = check_options(model, effort)                 # vor jeder Datei-Änderung: ungültige Werte starten nichts
     if hook_test is None and popen is subprocess.Popen:
-        hook_test = kanal_hook_selbsttest
+        def hook_test() -> None:
+            kanal_hook_selbsttest()
+            pruefe_hook_einstellungen(einstellungs_quellen(folder))
     if hook_test is not None:
         hook_test()                                           # fail-closed: ohne funktionierende Sperre kein Start
-    config = write_mcp_config(root)
-    settings = write_hook_settings(root)                      # nur Hooks für die Agenten-Übersicht, bei jedem Start neu
+    config = write_mcp_config(root, name=_checked_name(name))   # Rufname nur als geprüftes Argument des Kanal-Servers
+    settings = write_hook_settings(root, folder=folder)       # Hooks, deny-Regeln, ohne Konnektoren; bei jedem Start neu
     clear_agents(root)                                        # Agenten der vorigen Sitzung nicht als diese zeigen
     (root / "run" / "channel.json").unlink(missing_ok=True)   # alte Angabe weg: der Channel dieser Sitzung trägt sich als erster ein
     (root / USAGE_FILE).unlink(missing_ok=True)               # Verbrauch der vorigen Sitzung nicht als diesen zeigen (E2b)

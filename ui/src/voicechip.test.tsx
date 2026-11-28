@@ -19,7 +19,8 @@ const LONG: Record<TtsState, string> = {
   loading: "Stimme lädt", ready: "Stimme bereit", cpu: "Stimme langsam (CPU)", failed: "Stimme aus, nur Text", off: "Stimme aus, nur Text" };
 const SHORT: Record<TtsState, string> = { loading: "lädt", ready: "bereit", cpu: "CPU", failed: "nur Text", off: "nur Text" };
 const POLLS = new Set(["safety.status", "voice.state", "approvals.get", "transcript.get", "safety.overview", "stage.get", "usage.get",
-  "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks", "werkstatt.get", "agents.get"]);
+  "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks", "werkstatt.get", "agents.get",
+  "name.get"]);                                          // Rufname beim Verbinden (nur lesen)
 
 afterEach(() => {
   cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); invoke.mockReset();
@@ -237,7 +238,7 @@ describe("Mock: ?mock&tts=…", () => {
     history.replaceState(null, "", `/?mock&tts=${tts}`);
     const m = new MockSocket("ws://127.0.0.1:1", TOKEN);
     const r = await reply(m, "voice.state");
-    expect(r).toEqual({ ok: true, active: true, state: "idle", level: 0, wake_count: 0, wake_last: "", tts });
+    expect(r).toEqual({ ok: true, active: true, state: "idle", level: 0, wake_count: 0, wake_last: "", tts, rufname: "kushim" });
   });
 
   it("tts=failed bringt ein Beispiel mit „nicht gesprochen“ (vollständige Einträge wie transcript.get)", async () => {

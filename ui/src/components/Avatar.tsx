@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { STATE_VIEW, type AvatarState } from "../lib/avatarState";
+import { stateLabel, type AvatarState } from "../lib/avatarState";
+import { useRufname } from "../lib/rufname";
 
 // 2D-Orb im Stil „Jarvin Cockpit“ (Ersatz, wenn es kein WebGL gibt; sonst zeichnet Core3D): Haarlinien-Ring, Skalenring aus Strichen, 72 Strahlen um einen ruhigen Kern (ohne K).
 // Die Strahlen tragen die Information (Pegel vom Backend), der Kern bleibt ruhig. Entwurfsmaß 340 px, skaliert mit `size`.
@@ -110,7 +111,7 @@ export function Avatar({ state, size = 160, level = 0 }: { state: AvatarState; s
   const ref = useRef<HTMLCanvasElement>(null);
   const levelRef = useRef(level);
   levelRef.current = level;
-  const label = STATE_VIEW[state].label;
+  const label = stateLabel(state, useRufname().shownHint);      // Ruhetext mit dem Wake Word des Rufnamens
 
   useEffect(() => {
     const canvas = ref.current;

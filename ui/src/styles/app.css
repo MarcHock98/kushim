@@ -832,3 +832,46 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
   .mic-actions button { flex: 1 1 0; }
 }
 /* ===== Ende Mikrofon ===== */
+/* ===== Rufname: Block „Name“ in der Einrichtung und Kasten „Name“ in der Sicherheit. Übernehmen in Bernstein, Hörtest in Cyan,
+   Vorschau als kleine Marken, die umbrechen. Ab 1100 px stehen Mikrofon und Name nebeneinander, darunter untereinander. ===== */
+.sec-boxes { display: grid; gap: var(--s-5); grid-template-columns: minmax(0, 1fr); align-items: start; min-width: 0; }
+@media (min-width: 1100px) {
+  .sec-boxes { grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr); }
+}
+.name-box { display: grid; gap: var(--s-3); align-content: start; min-width: 0; }
+.name-block .setup-text, .name-box .setup-text { color: var(--text); }
+.name-current { margin: 0; overflow-wrap: anywhere; }
+.name-form { margin: 0; min-width: 0; }
+.name-fields { margin: 0; padding: 0; border: 0; display: grid; gap: var(--s-3); min-width: 0; }
+.name-fields > label { font-size: var(--fs-sm); color: var(--text-muted); }
+.name-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); min-width: 0; }
+.name-row input { flex: 1 1 200px; min-width: 0; max-width: 100%; min-height: var(--hit); padding: var(--s-2) var(--s-3); font: inherit; font-size: var(--fs-md);
+  color: var(--text); background: var(--bg-2); border: 1px solid var(--line-strong); border-radius: var(--r-md); }
+.name-row input:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.name-help { font-size: var(--fs-sm); color: var(--text-muted); }
+.name-check { display: grid; gap: var(--s-2); min-width: 0; }
+.name-check:empty { display: none; }
+.name-state { margin: 0; display: flex; align-items: center; gap: var(--s-1); color: var(--text-muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.name-state.is-ok { color: var(--ok); }
+.name-state.is-bad { color: var(--warn); }
+.name-plan { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s-2) var(--s-3); align-items: baseline; }
+.name-plan dt { font-family: var(--font-mono); font-size: var(--fs-xs); letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.name-plan dd { margin: 0; min-width: 0; }
+.name-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); }
+.name-chips li { padding: 2px var(--s-2); border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: var(--bg-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.name-none { color: var(--text-muted); font-size: var(--fs-sm); }
+.name-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+.name-save { background: var(--amber); color: var(--amber-ink); border-color: var(--amber); font-family: var(--font-display); font-weight: 600; font-size: var(--fs-md); letter-spacing: .04em; }
+.name-save:hover:not(:disabled) { border-color: var(--amber-deep); background: var(--amber-deep); }
+.name-msg { min-height: var(--s-5); color: var(--text-muted); font-size: var(--fs-sm); }
+.name-msg p { margin: 0; max-width: 70ch; overflow-wrap: anywhere; }
+.name-hear { display: grid; gap: var(--s-2); padding-top: var(--s-3); border-top: 1px solid var(--line); min-width: 0; }
+.name-hear-h { margin: 0; }
+.name-hear-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); }
+.name-say { margin: 0; flex: 1 1 220px; font-family: var(--font-display); font-size: var(--fs-lg); color: var(--cyan); overflow-wrap: anywhere; }
+.name-test { border-color: var(--cyan); color: var(--cyan); }
+@media (max-width: 599px) {
+  .name-plan { grid-template-columns: minmax(0, 1fr); }
+  .name-actions button, .name-test { flex: 1 1 100%; }
+}
+/* ===== Ende Rufname ===== */

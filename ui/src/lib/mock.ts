@@ -147,6 +147,7 @@ export class MockSocket implements Socket {
     this.tuningFromUrl();                               // Mikrofon: ?mock&mic=aus (Sprachdienst aus), ?mock&mic=stimme (per Stimme verstellt)
     this.ttsFromUrl();                                  // Stimm-Chip: ?mock&tts=loading|cpu|failed (mit Beispiel „nicht gesprochen“)
     this.agentsFromUrl();                               // Agenten: ?mock&agenten=laeuft|fehler|viele|alt
+    this.nameFromUrl();                                 // Rufname: ?mock&name=Nova (Dienst läuft damit), ?mock&name=Nova&alt (noch mit kushim)
     queueMicrotask(() => (this.fail ? this.onerror?.() : this.onopen?.()));
   }
 
@@ -224,7 +225,8 @@ export class MockSocket implements Socket {
     if (this.voiceUnavailable) return { ok: true, active: false, state: "idle", level: 0, wake_count: 0, wake_last: "", tts: "off" };
     if (this.noWakeCount) return { ok: true, ...this.voice };                 // älterer Dienst: ohne wake_count/wake_last und ohne tts
     return { ok: true, ...this.voice, wake_count: this.wakeCount, wake_last: this.wakeLast,
-      ...(this.tts === null ? {} : { tts: this.voice.active ? this.tts : "off" }) };   // wie statefile.read: ohne Dienst „off“
+      ...(this.tts === null ? {} : { tts: this.voice.active ? this.tts : "off" }),    // wie statefile.read: ohne Dienst „off“
+      ...(this.voice.active && this.serviceName !== null ? { rufname: this.serviceName } : {}) };   // Rufname des laufenden Dienstes
   }
   private levelResult(): Record<string, unknown> {
     if (this.levelOverride) return { ...this.levelOverride };
@@ -397,6 +399,88 @@ export class MockSocket implements Socket {
   }
   // ===== Ende Mikrofon-Schwellen =====
 
+  // ===== Rufname (name.get/check/set/reset) nach dem Vertrag, mit den Namensregeln in einfacher Form: ein Wort, nur ASCII-
+  // Buchstaben, 3 bis 12, ein paar gesperrte Wörter. Zum Namen gehören „hey/hallo/hi <name>“ und der Name allein (bei kurzen
+  // Namen bis 4 Buchstaben aus, Warnung „short“). Wörter des alten Namens fallen weg (auch Kürzel wie „kush“), der Rest bleibt. =====
+  /** Gespeicherter Name (wakewords.toml). */
+  rufname = "kushim";
+  /** Name, den der laufende Sprachdienst geladen hat (voice.state.rufname); null = älterer Dienst ohne das Feld. */
+  serviceName: string | null = "kushim";
+  /** false: älterer Dienst, name.* antwortet mit unknown_type. */
+  nameSupported = true;
+  /** Tests: eine Antwort je Typ genau so (etwa kaputt); bleibt, bis sie gelöscht wird. */
+  nameOverride: Record<string, Record<string, unknown>> = {};
+  /** Tests: das nächste name.set/reset genau so ablehnen (danach wieder normal). */
+  nameFail: string | null = null;
+  /** Gab es schon eine wakewords.toml (dann legt name.set eine Sicherung an)? */
+  nameBackup = true;
+  nameSaves = 0;
+  private static NAME_BLOCKED = ["stopp", "stop", "notaus", "system", "claude", "abbrechen", "hilfe", "ende"];
+  /** Fehlercode für einen Namen oder null, wenn er erlaubt ist. */
+  nameRule(raw: unknown): string | null {
+    if (typeof raw !== "string") return "bad_chars";
+    const n = raw.trim();
+    if (/\s/.test(n)) return "one_word";
+    if (!/^[A-Za-z]*$/.test(n)) return "bad_chars";
+    if (n.length < 3) return "too_short";
+    if (n.length > 12) return "too_long";
+    if (MockSocket.NAME_BLOCKED.includes(n.toLowerCase())) return "blocked";
+    return null;
+  }
+  private namePlan(raw: string): { name: string; add: { phrase: string; enabled: boolean }[]; remove: string[]; keep: string[]; short: boolean;
+    words: { phrase: string; enabled: boolean }[] } {
+    const name = raw.trim(), low = name.toLowerCase(), old = this.rufname.toLowerCase();
+    const short = low.length <= 4;
+    const fresh = [`hey ${low}`, `hallo ${low}`, `hi ${low}`, low].map((phrase) => ({ phrase, enabled: phrase !== low || !short }));
+    const ofOld = (p: string) => p.split(" ").some((t) => t === old || (t.length >= 4 && old.startsWith(t)));
+    const remove = this.words.filter((w) => ofOld(w.phrase) && !fresh.some((f) => f.phrase === w.phrase)).map((w) => w.phrase);
+    const kept = this.words.filter((w) => !remove.includes(w.phrase));
+    const add = fresh.filter((f) => !kept.some((w) => w.phrase === f.phrase));
+    return { name, add, remove, keep: kept.map((w) => w.phrase), short, words: [...kept, ...add] };
+  }
+  private nameHint(): string { return this.words.find((w) => w.enabled)?.phrase ?? `hey ${this.rufname.toLowerCase()}`; }
+  /** Wie name.set ohne Prüfung (Vorführung und Tests): Name und Wake Words übernehmen. */
+  applyName(raw: string): void {
+    const p = this.namePlan(raw);
+    this.rufname = p.name;
+    this.words = p.words;
+  }
+  private nameReply(msg: Record<string, unknown>): unknown {
+    const type = String(msg.type);
+    if (this.nameOverride[type]) return { ...this.nameOverride[type] };
+    if (type === "name.get") return { ok: true, name: this.rufname, default: this.rufname.toLowerCase() === "kushim", hint: this.nameHint() };
+    if (type === "name.check") {                        // nur lesen
+      const bad = this.nameRule(msg.name);
+      if (bad) return { ok: false, error: bad };
+      const p = this.namePlan(msg.name as string);
+      if (p.words.length > 12) return { ok: false, error: "too_many_words" };
+      return { ok: true, name: p.name, add: p.add, remove: p.remove, keep: p.keep, warn: p.short ? ["short"] : [] };
+    }
+    if (type !== "name.set" && type !== "name.reset") return { ok: false, error: "unknown_type" };
+    if (msg.confirm !== true) return { ok: false, error: "confirm_required" };
+    if (this.kill) return { ok: false, error: "kill" };
+    const raw = type === "name.reset" ? "kushim" : msg.name;
+    const bad = type === "name.reset" ? null : this.nameRule(raw);
+    if (bad) return { ok: false, error: bad };
+    const p = this.namePlan(raw as string);
+    if (p.words.length > 12) return { ok: false, error: "too_many_words" };
+    if (this.nameFail) { const error = this.nameFail; this.nameFail = null; return { ok: false, error }; }
+    this.rufname = p.name; this.words = p.words; this.nameSaves += 1;
+    const backup = this.nameBackup;
+    this.nameBackup = true;
+    return { ok: true, name: this.rufname, hint: this.nameHint(), words: this.words.map((w) => ({ ...w })), restart_needed: true, backup };
+  }
+  private nameFromUrl(): void {
+    if (typeof location === "undefined") return;
+    const q = new URLSearchParams(location.search);
+    const n = q.get("name");
+    if (!q.has("mock") || n === null || this.nameRule(n) !== null) return;
+    this.applyName(n);
+    this.serviceName = q.has("alt") ? "kushim" : this.rufname;   // alt: gespeichert ist der neue Name, der Dienst läuft noch mit kushim
+    this.voice = { ...this.voice, active: true };
+  }
+  // ===== Ende Rufname =====
+
   /** Stimm-Chip im Browser: `?mock&tts=…` setzt den Zustand der Sprachausgabe bei laufendem Sprachdienst; `alt` = Feld fehlt.
    *  Bei failed/off zusätzlich ein Gespräch, dessen Antwort nur als Text kam (Vermerk „nicht gesprochen“), und eines davor,
    *  das noch gesprochen wurde. Beispieldaten, nur im Mock. */
@@ -516,6 +600,7 @@ export class MockSocket implements Socket {
     else if (msg.type === "voice.state") reply = this.voiceReply();                                         // E3: mit wake_count/wake_last
     else if (msg.type && SETUP_TYPES.has(msg.type)) reply = this.setupReply(msg as Record<string, unknown>);   // E3
     else if (msg.type?.startsWith("voice.tuning.")) reply = this.tuningReply(msg as Record<string, unknown>);  // Mikrofon-Schwellen
+    else if (msg.type?.startsWith("name.") && this.nameSupported) reply = this.nameReply(msg as Record<string, unknown>);   // Rufname
     else if (msg.type === "transcript.get") {
       const since = (msg as { since?: number }).since ?? 0;
       const entries = this.entries.filter((e) => e.rev > since);                 // since ist eine rev, keine id

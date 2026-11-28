@@ -25,6 +25,15 @@ class Transcript:
 VOCAB_HINT = "kushim, Claude, Werkzeuge, Werkzeugliste, Recherche, Notaus, abbrechen."
 
 
+def vocab_hint(name: str = "") -> str:
+    """Hinweistext mit dem Rufnamen vorn („kushim“ bleibt für den Notaus „kushim stopp“ dabei). Ohne Namen oder mit
+    „kushim“ genau `VOCAB_HINT`. Nur ein Wort aus Buchstaben A-Z (sonst `VOCAB_HINT`)."""
+    n = name.strip() if isinstance(name, str) else ""
+    if not n or n.lower() == "kushim" or not n.isascii() or not n.isalpha():
+        return VOCAB_HINT
+    return f"{n}, {VOCAB_HINT}"
+
+
 class _Model(Protocol):
     def transcribe(self, audio: Any, **kw: Any) -> tuple[Iterable[Any], Any]: ...
 
@@ -54,8 +63,9 @@ def to_float32(pcm: Any) -> np.ndarray:
 
 
 class SpeechToText:
-    def __init__(self, model: _Model, language: str | None = "de", beam_size: int = 5):
+    def __init__(self, model: _Model, language: str | None = "de", beam_size: int = 5, hint: str = VOCAB_HINT):
         self.model, self.language, self.beam_size = model, language, beam_size
+        self.hint = hint                       # Wortschatz-Hinweis (`vocab_hint(rufname)`), Standard VOCAB_HINT
         self._lock = threading.Lock()          # Abbruch-Erkennung und Antwort dürfen das Modell nie gleichzeitig benutzen
 
     @classmethod
@@ -75,7 +85,7 @@ class SpeechToText:
         with self._lock:                                     # die Segmente sind ein Generator: auch sie innerhalb der Sperre lesen
             segments, info = self.model.transcribe(
                 audio, language=self.language, beam_size=self.beam_size, vad_filter=True,
-                condition_on_previous_text=False, initial_prompt=VOCAB_HINT)
+                condition_on_previous_text=False, initial_prompt=self.hint)
             text = " ".join(s.text.strip() for s in segments).strip()
         return Transcript(text, getattr(info, "language", self.language or ""),
                           float(getattr(info, "language_probability", 0.0)))

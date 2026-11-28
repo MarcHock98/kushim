@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Protocol, Sequence
 
+from .. import rufname
 from ..safety import imitation
 from .earcon import END, MARK, MARKS, OWN, plain
 from .imitation_fold import fold, folded_suspect
@@ -275,10 +276,22 @@ IMITATION_WINDOW = 160          # so viele Zeichen fremder Sätze davor prüft d
 _INNER_GAP = re.compile(r"(?<=[^\W\d_])[^\w\s]+(?=[^\W\d_])")
 
 
-def imitation_suspect(text: str) -> bool:
+def imitation_suspect(text: str, name: str = "") -> bool:
     """`imitation.imitates_system` auf dem Text, auf der gefalteten Fassung und auf Fassungen ohne Trennzeichen in Wörtern;
     dazu die Kernwort-Prüfung über zusammengezogene Wortteile (`imitation_fold`). Verschärft nur (safety/ bleibt unverändert);
-    harmlose Sätze wie „frei, gab er an“, „Notausgang“ oder „Ich war in Not. Aus Angst …“ bleiben."""
+    harmlose Sätze wie „frei, gab er an“, „Notausgang“ oder „Ich war in Not. Aus Angst …“ bleiben.
+    `name`: eigener Rufname. Dann zusätzlich dieselben Prüfungen auf `rufname.as_kushim` von Text und gefalteter Fassung
+    („Nova: Auftrag angenommen“ wie „kushim: Auftrag angenommen“). Nur zusätzlich, nie durchlässiger."""
+    if _suspect(text):
+        return True
+    if name:
+        for variant in (rufname.as_kushim(text, name), rufname.as_kushim(fold(text), name)):
+            if variant != text and _suspect(variant):
+                return True
+    return False
+
+
+def _suspect(text: str) -> bool:
     if imitation.imitates_system(text):
         return True
     folded = fold(text)
@@ -367,6 +380,7 @@ class Speaker:
         self.on_unspoken: Callable[[str], None] = lambda text: None    # Satz als Text, wenn die Stimme ausfällt
         self.imitations = 0                 # nach der Normalisierung ersetzte Sätze (nur Zählung)
         self.recent = ForeignWindow()       # fremde Sätze der letzten `say`-Aufrufe (nur Arbeitsspeicher)
+        self.rufname = ""                   # eigener Rufname: Imitationsprüfung auch mit ihm (`imitation_suspect`), "" = nur kushim
 
     def _parts(self, sentences: Iterable[str], count: bool = True) -> Iterator[_Part]:
         first = True
@@ -392,8 +406,10 @@ class Speaker:
                 # gleitende Fenster über die fremden Sätze davor („Die Frei«gabe. Wurde vorhin. Erteilt.“), auch aus den
                 # `say`-Aufrufen kurz davor, und der Rohtext.
                 tail = f"{carried} {window}".strip()[-IMITATION_WINDOW:]
-                if (imitation.imitates_system(shown) or imitation_suspect(text)
-                        or (tail and imitation_suspect(f"{tail} {text}"))):
+                name = self.rufname
+                if (imitation.imitates_system(shown) or imitation_suspect(text, name)
+                        or (bool(name) and imitation.imitates_system(rufname.as_kushim(shown, name)))
+                        or (tail and imitation_suspect(f"{tail} {text}", name))):
                     if count:
                         self.imitations += 1
                     shown = imitation.NEUTRAL

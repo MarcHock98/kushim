@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { IconCheck, IconChevron, IconClock, IconDash, IconThumbDown, IconThumbUp, IconVoiceOff } from "./Icons";
+import { useRufname } from "../lib/rufname";
 
 /** Ein Eintrag aus transcript.get (geprüft mit `parseEntry`). `id` ist stabil, `rev` steigt bei jeder Änderung. */
 export interface Entry {
@@ -158,6 +159,7 @@ function YouRow({ e, open, onToggle }: { e: Entry; open: boolean; onToggle: () =
 export function Transcript({ entries, rated = {}, onRate }: {
   entries: Entry[]; rated?: Record<number, 1 | -1>; onRate?: (id: number, rating: 1 | -1) => void }) {
   const [open, setOpen] = useState<Set<number>>(() => new Set());   // nur Ansicht, nie gespeichert
+  const rn = useRufname();                                // Rufname: Sprecher-Zeile und Wake Word im Leertext (reiner Text)
   const shown = entries.slice(-4);
   const shownKey = shown.map((e) => e.id).join(",");
   useEffect(() => {                                       // herausgefallene Einträge vergessen
@@ -174,7 +176,7 @@ export function Transcript({ entries, rated = {}, onRate }: {
   });
 
   if (entries.length === 0) {
-    return <p className="hint">Noch nichts gesagt. Sag „hey kushim“.</p>;
+    return <p className="hint">{`Noch nichts gesagt. Sag „${rn.shownHint}“.`}</p>;
   }
   return (
     <ol className="transcript" aria-label="Verlauf">
@@ -183,7 +185,7 @@ export function Transcript({ entries, rated = {}, onRate }: {
           {youText(e) && <YouRow e={e} open={open.has(e.id)} onToggle={() => toggle(e.id)} />}
           {(e.reply || NOTE[e.outcome]) && (
             <p className={`bubble bot${e.outcome === "rejected_speaker" ? " alarm" : ""}`}>
-              <span className="who">kushim</span>{e.reply || NOTE[e.outcome]}
+              <span className="who">{rn.shown}</span>{e.reply || NOTE[e.outcome]}
               {e.reply && onRate && (
                 <span className="thumbs">
                   <button type="button" aria-pressed={rated[e.id] === 1} disabled={rated[e.id] !== undefined}
