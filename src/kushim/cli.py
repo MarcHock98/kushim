@@ -13,7 +13,8 @@ HELP = """kushim: Sprachassistent mit Claude Code als Gehirn. Wake Word, Sprache
 
 Starten
   kushim                       Alles starten: Claude Code (eigenes Fenster), Zuhören und Oberfläche
-  kushim start [ordner]        Dasselbe in einem bestimmten freigegebenen Ordner [--no-ui] [--mic NAME] [--out NAME]
+  kushim start [ordner]        Dasselbe in einem bestimmten freigegebenen Ordner [--no-ui] [--vollbild] [--mic NAME] [--out NAME]
+                               (--vollbild: Oberfläche im Vollbild; F11 schaltet im Fenster um)
   kushim kill                  NOTAUS: stoppt alle kushim-Dienste
   kushim resume                Notaus bewusst aufheben
   kushim restart               laufendes kushim start neu starten (nur auf ausdrücklichen Befehl)
@@ -264,7 +265,8 @@ def _start_run(args, cfg: Config, root) -> int:
             print()
             print("kushim-Fenster geschlossen: kushim beendet sich.")
             _thread.interrupt_main()
-        threading.Thread(target=_open_ui_window, args=(root, done, ui_proc), kwargs={"on_close": ui_closed},
+        threading.Thread(target=_open_ui_window, args=(root, done, ui_proc),
+                         kwargs={"on_close": ui_closed, "fullscreen": bool(getattr(args, "vollbild", False))},
                          daemon=True).start()
     try:
         return _main(talk)
@@ -279,16 +281,18 @@ def _start_run(args, cfg: Config, root) -> int:
         print("Claude-Sitzung beendet (der Verlauf bleibt in Claude Code erhalten).")
         if restart_asked.is_set() and not is_triggered(root):     # erst nach dem vollständigen Aufräumen (Mikrofon, Port frei)
             try:
-                launch.restart(launch.restart_argv(chosen.name, args.mic, args.out, bool(getattr(args, "no_ui", False))))
+                launch.restart(launch.restart_argv(chosen.name, args.mic, args.out, bool(getattr(args, "no_ui", False)),
+                                                   vollbild=bool(getattr(args, "vollbild", False))))
                 print("kushim startet in einem neuen Fenster neu.")
             except OSError as e:
                 print(f"Neustart nicht möglich: {e}")
 
 
-def _open_ui_window(root, done, procs: list, popen=None, wait=None, on_close=None) -> None:
+def _open_ui_window(root, done, procs: list, popen=None, wait=None, on_close=None, fullscreen: bool = False) -> None:
     """Öffnet das App-Fenster, sobald die API von `kushim talk --ui` bereit ist (frisches run/api.json). Fehlt die gebaute
     App oder wird die API nicht bereit, gibt es nur einen Hinweis; Sprache und Claude laufen weiter. Schließt der Nutzer
-    das Fenster selbst, ruft `on_close()` auf: dann beendet sich ganz kushim (Wunsch des Nutzers 2026-11-11)."""
+    das Fenster selbst, ruft `on_close()` auf: dann beendet sich ganz kushim (Wunsch des Nutzers 2026-11-11).
+    `fullscreen` (`kushim start --vollbild`): die App bekommt das feste Argument `--fullscreen` (Liste, keine Shell)."""
     import subprocess
     import time
     from . import appstart
@@ -303,7 +307,7 @@ def _open_ui_window(root, done, procs: list, popen=None, wait=None, on_close=Non
         return
     if done.is_set():
         return
-    proc = (popen or subprocess.Popen)([str(exe)], cwd=str(root))
+    proc = (popen or subprocess.Popen)([str(exe), *(["--fullscreen"] if fullscreen else [])], cwd=str(root))
     procs.append(proc)
     proc.wait()
     if not done.is_set() and on_close is not None:     # vom Nutzer geschlossen, nicht von kushim beim Beenden
@@ -531,6 +535,7 @@ def _main(argv: list[str] | None = None) -> int:
     st.add_argument("--out", help="Namensteil des Ausgabegeräts, sonst Systemstandard")
     st.add_argument("--ui", action="store_true", help="(Standard) Oberfläche mitstarten: API auf 127.0.0.1 und App-Fenster")
     st.add_argument("--no-ui", action="store_true", help="ohne Oberfläche starten (nur Claude-Fenster und Sprache)")
+    st.add_argument("--vollbild", action="store_true", help="Oberfläche im Vollbild starten (F11 schaltet im Fenster um)")
     t = sub.add_parser("talk", help="Sprechen per Wake Word (nur das Wake Word wird dauerhaft ausgewertet)")
     t.add_argument("--mic", help="Namensteil des Mikrofons, sonst Systemstandard")
     t.add_argument("--out", help="Namensteil des Ausgabegeräts, sonst Systemstandard")

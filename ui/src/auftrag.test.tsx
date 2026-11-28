@@ -243,7 +243,7 @@ describe("Entwicklungsauftrag im kleinen Fenster", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("grow_for_approval", { on: false }));
     expect(box).toHaveAttribute("data-mode", "klein");
     expect(decides(sock.current!)).toHaveLength(1);
-    const cmds = ["set_compact", "set_always_on_top", "grow_for_approval", "attention"];
+    const cmds = ["set_compact", "set_always_on_top", "grow_for_approval", "attention", "is_fullscreen"];
     expect(invoke.mock.calls.every(([cmd]) => cmds.includes(cmd))).toBe(true);
   });
 });

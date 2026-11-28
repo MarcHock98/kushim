@@ -15,6 +15,13 @@ def test_restart_argv_repeats_folder_devices_and_ui_choice():
     assert argv[0] == "py" and argv[-7:] == ["start", "projekt", "--mic", "USB", "--out", "Kopfhörer", "--no-ui"]
     plain = launch.restart_argv("projekt", python="py")
     assert plain[-2:] == ["start", "projekt"] and "--no-ui" not in plain and "--mic" not in plain
+    assert "--vollbild" not in plain
+
+
+def test_restart_argv_keeps_the_fullscreen_choice():
+    argv = launch.restart_argv("projekt", mic="USB", vollbild=True, python="py")
+    assert argv[-5:] == ["start", "projekt", "--mic", "USB", "--vollbild"]
+    assert "--fullscreen" not in argv                                    # das Argument der App gibt erst `kushim start` weiter
 
 
 def test_restart_starts_in_a_new_clean_environment(monkeypatch):
