@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const TOKEN = "t".repeat(43);
 const POLLS = new Set(["safety.status", "voice.state", "approvals.get", "transcript.get", "safety.overview", "stage.get", "usage.get",
-  "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks", "werkstatt.get"]);
+  "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks", "werkstatt.get", "agents.get"]);
 
 const tauri = (on: boolean) => {
   const w = window as unknown as Record<string, unknown>;

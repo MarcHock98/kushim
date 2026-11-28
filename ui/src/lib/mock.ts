@@ -17,6 +17,17 @@ export function transcriptEntry(p: Partial<MockEntry> & { id: number }): MockEnt
     outcome: "spoken", unspoken: 0, ...p };
 }
 
+/** Ein Agent wie `agents.get` ihn liefert (Vertrag Agenten-Übersicht), mit allen Feldern. */
+export interface MockAgent {
+  id: string; rev: number; aufgabe: string; typ: string; modell: string; status: "laeuft" | "fertig" | "fehler" | "abgebrochen";
+  start_ts: number; ende_ts: number | null;
+}
+
+/** Vollständiger Agent mit Standardwerten: rev 1, Typ „general-purpose“, Modell „opus“, läuft seit jetzt, noch kein Ende. */
+export function agentEntry(p: Partial<MockAgent> & { id: string }): MockAgent {
+  return { rev: 1, aufgabe: "", typ: "general-purpose", modell: "opus", status: "laeuft", start_ts: Date.now() / 1000, ende_ts: null, ...p };
+}
+
 export class MockSocket implements Socket {
   onmessage: Socket["onmessage"] = null;
   onclose: Socket["onclose"] = null;
@@ -84,6 +95,26 @@ export class MockSocket implements Socket {
    *  Im Browser wählt `?mock&usage=alt` den veralteten Stand und `?mock&usage=keine` „nicht verfügbar“. */
   usage: Record<string, unknown> | null = usageDemo("frisch");
 
+  /** Agenten wie `agents.get` (alle Felder); `agentsSupported = false` ist ein älterer Dienst ohne agents.get.
+   *  Im Browser: `?mock&agenten=laeuft|fehler|viele|alt` (mit laufendem Sprachdienst). */
+  agents: MockAgent[] = [];
+  agentsSupported = true;
+  agentRev = 0;
+  /** Wie der Dienst einen neuen Agenten meldet: neue rev. Gibt den Agenten zurück. */
+  agentStart(p: Partial<MockAgent> & { id: string }): MockAgent {
+    this.agentRev += 1;
+    const a = agentEntry({ ...p, rev: this.agentRev });
+    this.agents = [...this.agents.filter((o) => o.id !== a.id), a];
+    return a;
+  }
+  /** Wie der Dienst einen Agenten ändert (Status, Ende): rev steigt. Ende ist bei beendeten ohne Angabe „jetzt“. */
+  agentChange(id: string, patch: Partial<Omit<MockAgent, "id" | "rev">>): void {
+    this.agentRev += 1;
+    const ende = patch.status && patch.status !== "laeuft" && patch.ende_ts === undefined ? { ende_ts: Date.now() / 1000 } : {};
+    this.agents = this.agents.map((a) => (a.id === id ? { ...a, ...patch, ...ende, rev: this.agentRev } : a));
+  }
+  private agentTimers: ReturnType<typeof setTimeout>[] = [];
+
   constructor(public url: string, private token = "t".repeat(43), private fail = false) {
     const query = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
     const pick = query.get("usage");
@@ -100,6 +131,7 @@ export class MockSocket implements Socket {
     this.setupFromUrl();                               // E3: ?mock&setup (Erststart), ?mock&setup&novoice (ohne Sprachdienst)
     this.tuningFromUrl();                               // Mikrofon: ?mock&mic=aus (Sprachdienst aus), ?mock&mic=stimme (per Stimme verstellt)
     this.ttsFromUrl();                                  // Stimm-Chip: ?mock&tts=loading|cpu|failed (mit Beispiel „nicht gesprochen“)
+    this.agentsFromUrl();                               // Agenten: ?mock&agenten=laeuft|fehler|viele|alt
     queueMicrotask(() => (this.fail ? this.onerror?.() : this.onopen?.()));
   }
 
@@ -365,6 +397,36 @@ export class MockSocket implements Socket {
     if (pick === "failed" || pick === "off") this.entries.push(...unspokenDemo());
   }
 
+  /** Agenten im Browser (Beispieldaten, nur im Mock): `laeuft` zwei laufende, `fehler` einer endet nach 4 s mit Fehler und einer
+   *  läuft weiter, `viele` fünf laufende und 20 beendete, `alt` ein Dienst ohne agents.get. Immer mit laufendem Sprachdienst. */
+  private agentsFromUrl(): void {
+    if (typeof location === "undefined") return;
+    const q = new URLSearchParams(location.search);
+    const pick = q.get("agenten");
+    if (!q.has("mock") || pick === null) return;
+    this.voice = { active: true, state: "idle", level: 0 };
+    const now = Date.now() / 1000;
+    if (pick === "alt") { this.agentsSupported = false; return; }
+    if (pick === "laeuft" || pick === "fehler") {
+      this.agentStart({ id: "a1", aufgabe: "Tests im Ordner ui ausführen und Fehler zusammenfassen", typ: "test-manager", modell: "opus", start_ts: now - 75 });
+      this.agentStart({ id: "a2", aufgabe: "Quellen zu Koffein und Schlaf suchen", typ: "Explore", modell: "sonnet", start_ts: now - 12 });
+    }
+    if (pick === "fehler") this.agentTimers.push(setTimeout(() => this.agentChange("a2", { status: "fehler" }), 4000));
+    if (pick === "viele") {
+      const typen = ["general-purpose", "Explore", "test-manager", "auditor"];
+      for (let i = 1; i <= 20; i++) {
+        const start = now - 3600 + i * 120;
+        this.agentStart({ id: `alt${i}`, aufgabe: `Teilaufgabe ${i}: Dateien prüfen und kurz berichten`, typ: typen[i % 4],
+          modell: i % 3 === 0 ? "sonnet" : "opus", start_ts: start, status: i % 7 === 0 ? "fehler" : i % 9 === 0 ? "abgebrochen" : "fertig",
+          ende_ts: start + 40 + i * 3 });
+      }
+      for (let i = 1; i <= 5; i++) {
+        this.agentStart({ id: `neu${i}`, aufgabe: `Paralleler Agent ${i}: Abschnitt ${i} des Plans umsetzen`, typ: typen[i % 4],
+          modell: i % 2 ? "opus" : "sonnet", start_ts: now - i * 37 });
+      }
+    }
+  }
+
   /** Vorführung im Browser (`?mock&demo`): erst ein reines Gespräch (Kern bleibt groß), dann zeigt „Claude“ der Reihe nach
    *  Rechnung, Markt, Recherche und Systemzustand. Nur Mock, Beispieldaten. */
   demo(): void {
@@ -382,6 +444,12 @@ export class MockSocket implements Socket {
       }, at + i * 2500));
     };
     turn(2000, "Wie wird das Wetter morgen?", "Morgen 11 Grad, ab Nachmittag leichter Regen.");
+    // Zwei Agenten von Claude: starten während des ersten Gesprächs, werden nach einigen Sekunden fertig
+    this.agentTimers.push(
+      setTimeout(() => this.agentStart({ id: "demo-a1", aufgabe: "Wetterdienste vergleichen", typ: "Explore", modell: "sonnet" }), 4000),
+      setTimeout(() => this.agentStart({ id: "demo-a2", aufgabe: "Kalender für morgen prüfen", typ: "general-purpose", modell: "opus" }), 5500),
+      setTimeout(() => this.agentChange("demo-a1", { status: "fertig" }), 12000),
+      setTimeout(() => this.agentChange("demo-a2", { status: "fertig" }), 17000));
     setTimeout(() => this.hear("Hey kushim.", "", "wake_only"), 10500);                            // verworfen: nur Weckwort
     setTimeout(() => this.hear("Hey kushim, abbrechen", "abbrechen", "cancelled"), 11500);         // verworfen: Abbruch
     turn(13000, "Löse x² minus 5x plus 6 gleich 0.", "Die Lösungen sind 2 und 3.", DEMO_VIEWS[0]);
@@ -460,6 +528,11 @@ export class MockSocket implements Socket {
     else if (msg.type === "stage.get") {
       const since = (msg as { since?: number }).since ?? 0;
       reply = { ok: true, items: this.kill ? [] : this.stage.filter((v) => (v.seq as number) > since), last: this.stageSeq };
+    }
+    else if (msg.type === "agents.get" && this.agentsSupported) {                    // älterer Dienst: unknown_type (unten)
+      const since = (msg as { since?: number }).since ?? 0;
+      const agents = this.agents.filter((a) => a.rev > since);                      // since ist eine rev
+      reply = { ok: true, agents, last: Math.max(since, this.agentRev) };
     }
     else if (msg.type === "dashboard.get") reply = { ok: true, ...this.dash };
     else if (msg.type === "claude.folder_list") reply = { ok: true, folders: this.folders.map((n) => ({ name: n, path: `C:/proj/${n}` })) };
@@ -542,7 +615,7 @@ export class MockSocket implements Socket {
     queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(reply) }));
   }
 
-  close(): void { this.stopSetupDemo(); queueMicrotask(() => this.onclose?.()); }   // E3: Vorführungs-Intervalle aufräumen
+  close(): void { this.stopSetupDemo(); this.agentTimers.splice(0).forEach(clearTimeout); queueMicrotask(() => this.onclose?.()); }   // E3: Vorführungs-Intervalle aufräumen
 }
 
 /** P7 Stufe 2: ein Vorschlag wie `werkstatt.get` ihn liefert (alle Felder). */

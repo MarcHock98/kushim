@@ -23,7 +23,9 @@ export const IconWarn = () => <Svg size={16}><path d="M12 4l9 16H3z" /><path d="
 export const IconCross = () => <Svg size={16}><path d="M6 6l12 12M18 6L6 18" /></Svg>;
 export const IconClock = () => <Svg size={16}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></Svg>;
 export const IconDash = () => <Svg size={16}><path d="M6 12h12" /></Svg>;
-export const IconChevron = () => <Svg size={16}><path d="M6 9l6 6 6-6" /></Svg>;
+// Agent (Claude-Unteragent): Punkt mit offenem Bogen; läuft er, dreht sich das Symbol langsam (bei weniger Bewegung still).
+export const IconAgent = () => <Svg size={16}><circle cx="12" cy="12" r="2.5" /><path d="M12 4a8 8 0 1 1-8 8" /></Svg>;
+export const IconChevron =() => <Svg size={16}><path d="M6 9l6 6 6-6" /></Svg>;
 // Vollbild: Ecken nach außen (an), nach innen (beenden); das Wort steht immer daneben oder als Screenreader-Text.
 export const IconFullscreen = () => <Svg size={18}><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></Svg>;
 export const IconFullscreenExit = () => <Svg size={18}><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5" /></Svg>;
