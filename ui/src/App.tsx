@@ -17,7 +17,9 @@ import { AgentLines, AgentsPanel, useAgents } from "./components/Agents";   // A
 import { IconFullscreen, IconFullscreenExit, IconHome, IconMemory, IconOverview, IconShield } from "./components/Icons";
 import { HaltedBanner, KillButton } from "./components/KillButton";
 import { ApiClient, type Credentials } from "./lib/api";
-import { isAvatarState, resolveState, STATE_VIEW, type AvatarState } from "./lib/avatarState";
+import { isAvatarState, resolveState, STATE_VIEW, stateLabel, type AvatarState } from "./lib/avatarState";
+import { cleanName, RufnameContext, useRufnameState } from "./lib/rufname";   // Rufname (name.get, voice.state.rufname)
+import { NameBox } from "./components/NameSetting";
 import { MockSocket } from "./lib/mock";
 import { SetupHost } from "./components/SetupWizard";      // E3: Setup-Assistent
 import { avatarSize, coreSmall, useBoxSize } from "./lib/useBoxSize";
@@ -98,7 +100,7 @@ function parseStart(x: unknown): StartInfo | null {
 export function App({ load = defaultLoader }: { load?: Loader }) {
   const [connected, setConnected] = useState(false);
   const [kill, setKill] = useState<boolean | null>(null);
-  const [voice, setVoice] = useState<{ active: boolean; state?: AvatarState; level: number; tts: TtsState | null }>({ active: false, level: 0, tts: null });
+  const [voice, setVoice] = useState<{ active: boolean; state?: AvatarState; level: number; tts: TtsState | null; rufname?: string | null }>({ active: false, level: 0, tts: null });
   const [pending, setPending] = useState<PermissionRequest[]>([]);
   const [auftraege, setAuftraege] = useState<Auftrag[]>([]);          // Vorschläge von Claude (entwickle), nur per Klick entscheiden
   const [hiddenDone, setHiddenDone] = useState<string[]>([]);         // ausgeblendete angenommene (nur Anzeige)
@@ -241,7 +243,8 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
       busy = false;
       if (r?.ok && r.active === true && isAvatarState(r.state)) {
         const level = typeof r.level === "number" ? Math.min(1, Math.max(0, r.level)) : 0;
-        setVoice({ active: true, state: r.state, level, tts: parseTts(r.tts) });     // tts fehlt (älterer Dienst): kein Stimm-Chip
+        setVoice({ active: true, state: r.state, level, tts: parseTts(r.tts),        // tts fehlt (älterer Dienst): kein Stimm-Chip
+          rufname: cleanName(r.rufname) });                                          // Name, den der Sprachdienst geladen hat (fehlt: null)
       } else if (r?.ok) setVoice({ active: false, level: 0, tts: null });
     }, VOICE_POLL_MS);
     return () => clearInterval(id);
@@ -456,9 +459,12 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [shown, compact, closeShown]);
 
+  // Rufname: name.get beim Verbinden; angezeigt wird der Name, den der laufende Sprachdienst geladen hat, sonst der gespeicherte
+  const rufname = useRufnameState(client, connected, voice.active ? voice.rufname ?? null : null);
   const shownView = views.find((v) => v.id === shown) ?? null;
   const state = resolveState({ connected, killActive: kill, backendState: pending.length > 0 ? "asking" : voice.active ? voice.state : undefined });
   const stateView = STATE_VIEW[state];
+  const stateText = stateLabel(state, rufname.shownHint);
   // P7 Stufe 2: eine Karte zur Zeit, nie gleichzeitig mit einer Freigabe von Claude (die hat Vorrang, Claude wartet darauf)
   const asking = pending.length > 0 && state === "asking";
   const openAuftraege = auftraege.filter((a) => a.status === "offen");
@@ -492,12 +498,13 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
   // ----- Ende E2
 
   return (
+    <RufnameContext.Provider value={rufname}>
     <div className={`app ${compact ? "is-compact " : ""}${state === "halted" ? "is-halted" : ""}`}>
       <header className="head" hidden={compact}>
         <img className="logo" src="/kushim.png" alt="" width={28} height={28} />
-        <span className="brand">kushim</span>
+        <span className="brand">{rufname.shown}</span>
         <span className="label brand-sub">Sprachassistent</span>
-        <span className="status" aria-live={stateView.live} title={stateView.label}>{stateView.label}</span>
+        <span className="status" aria-live={stateView.live} title={stateText}>{stateText}</span>
         {voice.active && voice.tts && <VoiceChip tts={voice.tts} />}
         {canFull && (
           <button type="button" className="head-small head-full" aria-pressed={full} onClick={toggleFull}
@@ -560,13 +567,18 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
             </div>
           )}
           {view === "security" && <SecurityPanel overview={overview} />}
-          {/* Mikrofon-Schwellen im laufenden Betrieb: eigener Kasten neben dem (nur lesenden) Sicherheitsstatus */}
-          {view === "security" && <MicTuning client={client} connected={connected} kill={kill === true} visible={!compact} />}
+          {/* Mikrofon-Schwellen im laufenden Betrieb und Rufname: eigene Kästen neben dem (nur lesenden) Sicherheitsstatus */}
+          {view === "security" && (
+            <div className="sec-boxes">
+              <MicTuning client={client} connected={connected} kill={kill === true} visible={!compact} />
+              <NameBox client={client} connected={connected} kill={kill === true} />
+            </div>
+          )}
           {view === "home" && (
             <section className="stage" aria-label="Gespräch" data-state={state} data-mode={shownView ? "zeige" : "dialog"}>
               <div className="stage-core">
                 {!compact && <Core3D state={state} size={shownView ? coreSmall(box) : avatarSize(box)} level={voice.level} />}
-                <p className="line">{stateView.label}</p>
+                <p className="line">{stateText}</p>
                 <YouLine entry={lastSpoken} />
                 {agentsLive && <AgentLines agents={agents} />}
                 {connected && !voice.active && state === "idle" && (
@@ -588,5 +600,6 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
         </div>
       </main>
     </div>
+    </RufnameContext.Provider>
   );
 }

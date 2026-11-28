@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { ApiClient, ApiReply } from "../lib/api";
 import { IconCheck, IconWarn } from "./Icons";
+import { NameBlock } from "./NameSetting";
 import {
   ClaudeStep, FolderStep, isChecking, MicStep, parseChecks, paused, redact, SafetyStep, SystemStep, WakeStep, type Call, type ChecksState, type StepCtx,
 } from "./SetupSteps";
@@ -15,7 +16,7 @@ export const STEPS: { id: string; title: string; skip: string }[] = [
   { id: "system", title: "Systemcheck", skip: "Kein Gedächtnis. Notaus und Sicherheitsregeln gelten weiter." },
   { id: "claude", title: "Claude", skip: "Ohne Claude Code bekommt kushim keine Antworten. Notaus und Sicherheitsregeln gelten weiter." },
   { id: "audio_voice", title: "Mikrofon", skip: "Es gelten die Windows-Standardgeräte und die Standard-Pegel." },
-  { id: "wake_words", title: "Wake Words", skip: "Es gelten die Standard-Wörter aus der Vorlage." },
+  { id: "wake_words", title: "Name und Wake Words", skip: "Es gelten die Standard-Wörter aus der Vorlage." },
   { id: "folder", title: "Arbeitsordner", skip: "Claude arbeitet nur in Ordnern, die schon freigegeben sind." },
   { id: "safety", title: "Sicherheit", skip: "Der Notaus wirkt trotzdem." },
 ];
@@ -204,7 +205,9 @@ export function SetupWizard({ client, connected, read, status, onStatus, kill, o
           {step.id === "system" && <SystemStep checks={checks} reload={() => void loadChecks()} />}
           {step.id === "claude" && <ClaudeStep checks={checks} reload={() => void loadChecks()} />}
           {step.id === "audio_voice" && <MicStep ctx={ctx} />}
-          {step.id === "wake_words" && <WakeStep ctx={ctx} />}
+          {step.id === "wake_words" && (
+            <WakeStep ctx={ctx} nameSlot={(voice, saved) => <NameBlock call={read} locked={locked} where="setup" hear={{ read, voice }} onSaved={saved} />} />
+          )}
           {step.id === "folder" && <FolderStep client={client} connected={connected} locked={locked} say={say} />}
           {step.id === "safety" && <SafetyStep ctx={ctx} />}
           <div className="setup-msg" role="status" aria-live="polite">
@@ -234,7 +237,7 @@ function SetupEntry({ status, btnRef, onOpen }: { status: SetupStatus | null; bt
         <h2 id="setup-entry-h">Einrichtung</h2>
         <span className="label">{open === null ? "Stand unbekannt" : open === 0 ? "nichts offen" : `${open} offen`}</span>
       </div>
-      <p className="setup-text">Systemcheck, Claude, Mikrofon, Wake Words, Arbeitsordner und Sicherheit, Schritt für Schritt.</p>
+      <p className="setup-text">Systemcheck, Claude, Mikrofon, Name und Wake Words, Arbeitsordner und Sicherheit, Schritt für Schritt.</p>
       {status?.restricted.map((n) => <p key={n} className="setup-calm">{n}</p>)}
       <div className="setup-row"><button ref={btnRef} type="button" className="primary" onClick={onOpen}>Einrichtung öffnen</button></div>
     </section>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { STATE_VIEW, type AvatarState } from "../lib/avatarState";
+import { stateLabel, type AvatarState } from "../lib/avatarState";
+import { useRufname } from "../lib/rufname";
 import { Avatar } from "./Avatar";
 
 // Der 3D-Kern (Plan docs/ui-dynamic-plan.md, P1): eine Hülle, die mit dem Pegel wellt (Noise-Shader, leuchtender Rand),
@@ -110,7 +111,7 @@ export function Core3D({ state, size = 220, level = 0 }: { state: AvatarState; s
   stateRef.current = state;
   levelRef.current = level;
   sizeRef.current = size;
-  const label = STATE_VIEW[state].label;
+  const label = stateLabel(state, useRufname().shownHint);      // Ruhetext mit dem Wake Word des Rufnamens
 
   useEffect(() => { kick.current(); }, [state, size]);
 

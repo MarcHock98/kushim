@@ -3,6 +3,7 @@
 // sind reiner Text. Schlüssel, Token oder Anmeldedaten kommen hier nie an und werden nie gezeigt.
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ApiClient, ApiReply } from "../lib/api";
+import { cleanName } from "../lib/rufname";
 import { FolderManager } from "./FolderManager";
 import { IconCheck, IconWarn } from "./Icons";
 
@@ -118,10 +119,11 @@ export function ClaudeStep({ checks, reload }: { checks: ChecksState; reload: ()
 
 /* ----- Sprachdienst: Zustand, Pegel und Wake-Word-Zähler aus voice.state (nur Zahlen und Namen) ----- */
 
-export interface VoiceInfo { known: boolean; active: boolean; level: number; wakeCount: number | null; wakeLast: string }
+/** `rufname`: der Name, den der laufende Sprachdienst geladen hat (nur bei laufendem Dienst; fehlt das Feld: null). */
+export interface VoiceInfo { known: boolean; active: boolean; level: number; wakeCount: number | null; wakeLast: string; rufname: string | null }
 
 export function useVoice(read: Call): VoiceInfo {
-  const [v, setV] = useState<VoiceInfo>({ known: false, active: false, level: 0, wakeCount: null, wakeLast: "" });
+  const [v, setV] = useState<VoiceInfo>({ known: false, active: false, level: 0, wakeCount: null, wakeLast: "", rufname: null });
   useEffect(() => {
     let stop = false, busy = false;
     const pull = async () => {
@@ -134,7 +136,7 @@ export function useVoice(read: Call): VoiceInfo {
       setV({ known: true, active,
         level: active && typeof r.level === "number" && Number.isFinite(r.level) ? Math.min(1, Math.max(0, r.level)) : 0,
         wakeCount: typeof r.wake_count === "number" && Number.isFinite(r.wake_count) ? r.wake_count : null,
-        wakeLast: text(r.wake_last, 60) });
+        wakeLast: text(r.wake_last, 60), rufname: active ? cleanName(r.rufname) : null });
     };
     void pull();
     const id = setInterval(pull, VOICE_POLL_MS);
@@ -308,8 +310,37 @@ function parseWords(x: unknown): Word[] {
 }
 
 const LAST_ON = "Mindestens ein Wake Word muss aktiv bleiben.";
+export const NO_COUNTER = "Der Sprachdienst meldet keine erkannten Wörter. Starte kushim neu, dann geht der Test.";
 
-export function WakeStep({ ctx }: { ctx: StepCtx }) {
+export type WakeTest = { phase: "idle" | "run" | "hit" | "miss"; left: number; base: number; word: string };
+
+/** Test: 10 s lang auf einen steigenden Zähler wake_count achten (nur lesen, nichts wird gesendet außer voice.state). */
+export function useWakeTest(read: Call, voice: VoiceInfo, say: (t: string) => void) {
+  const [test, setTest] = useState<WakeTest>({ phase: "idle", left: 0, base: 0, word: "" });
+  const running = test.phase === "run";
+  useEffect(() => {
+    if (!running) return;
+    const t0 = Date.now();
+    const id = setInterval(() => {
+      const left = Math.max(0, WAKE_TEST_S - Math.floor((Date.now() - t0) / 1000));
+      setTest((t) => (t.phase !== "run" ? t : left <= 0 ? { ...t, phase: "miss", left: 0 } : { ...t, left }));
+    }, 250);
+    return () => clearInterval(id);
+  }, [running]);
+  useEffect(() => {
+    if (running && voice.wakeCount !== null && voice.wakeCount > test.base) setTest((t) => ({ ...t, phase: "hit", word: voice.wakeLast }));
+  }, [running, voice.wakeCount, voice.wakeLast, test.base]);
+  const start = async () => {                         // Ausgangswert frisch lesen: was vor dem Start erkannt wurde, zählt nicht
+    const r = await read("voice.state");
+    const base = r.ok && typeof r.wake_count === "number" && Number.isFinite(r.wake_count) ? r.wake_count : null;
+    if (base === null) return say(r.ok && r.active === true ? NO_COUNTER : NO_VOICE);
+    setTest({ phase: "run", left: WAKE_TEST_S, base, word: "" });
+  };
+  return { test, running, start };
+}
+
+/** `nameSlot`: der Namensblock oben im Schritt (teilt die Abfrage des Sprachdienstes); `saved` lädt danach die Wörter neu. */
+export function WakeStep({ ctx, nameSlot }: { ctx: StepCtx; nameSlot?: (voice: VoiceInfo, saved: () => void) => ReactNode }) {
   const { read, write, locked, say } = ctx;
   const voice = useVoice(read);
   const [saved, setSaved] = useState<Word[]>([]);
@@ -318,7 +349,9 @@ export function WakeStep({ ctx }: { ctx: StepCtx }) {
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [input, setInput] = useState("");
   const [why, setWhy] = useState("");
-  const [test, setTest] = useState<{ phase: "idle" | "run" | "hit" | "miss"; left: number; base: number; word: string }>({ phase: "idle", left: 0, base: 0, word: "" });
+  const { test, running, start: startTest } = useWakeTest(read, voice, say);
+  const [rev, setRev] = useState(0);                  // Name übernommen: die Wörter haben sich im Dienst geändert, neu lesen
+  const nameSaved = useCallback(() => setRev((n) => n + 1), []);
 
   useEffect(() => {
     let stop = false;
@@ -332,7 +365,7 @@ export function WakeStep({ ctx }: { ctx: StepCtx }) {
       setState("ready");
     })();
     return () => { stop = true; };
-  }, [read]);
+  }, [read, rev]);
 
   const onCount = draft.filter((w) => w.enabled).length;
   const toggle = (i: number) => {
@@ -364,33 +397,13 @@ export function WakeStep({ ctx }: { ctx: StepCtx }) {
     }
   };
 
-  // Test: 10 s lang auf einen steigenden Zähler wake_count achten (nur lesen, nichts wird gesendet außer voice.state).
-  const running = test.phase === "run";
-  useEffect(() => {
-    if (!running) return;
-    const t0 = Date.now();
-    const id = setInterval(() => {
-      const left = Math.max(0, WAKE_TEST_S - Math.floor((Date.now() - t0) / 1000));
-      setTest((t) => (t.phase !== "run" ? t : left <= 0 ? { ...t, phase: "miss", left: 0 } : { ...t, left }));
-    }, 250);
-    return () => clearInterval(id);
-  }, [running]);
-  useEffect(() => {
-    if (running && voice.wakeCount !== null && voice.wakeCount > test.base) setTest((t) => ({ ...t, phase: "hit", word: voice.wakeLast }));
-  }, [running, voice.wakeCount, voice.wakeLast, test.base]);
-
   const noVoice = voice.known && !voice.active;
   const noCounter = voice.known && voice.active && voice.wakeCount === null;
-  const startTest = async () => {                     // Ausgangswert frisch lesen: was vor dem Start erkannt wurde, zählt nicht
-    const r = await read("voice.state");
-    const base = r.ok && typeof r.wake_count === "number" && Number.isFinite(r.wake_count) ? r.wake_count : null;
-    if (base === null) return say(r.ok && r.active === true ? "Der Sprachdienst meldet keine erkannten Wörter. Starte kushim neu, dann geht der Test." : NO_VOICE);
-    setTest({ phase: "run", left: WAKE_TEST_S, base, word: "" });
-  };
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
 
   return (
     <>
+      {nameSlot?.(voice, nameSaved)}
       <div className="setup-block">
         <h4>Wörter <span className="label">{draft.length} von {max}, {onCount} aktiv</span></h4>
         {state === "loading" && <p className="setup-text">Lade die Wake Words …</p>}
@@ -421,7 +434,7 @@ export function WakeStep({ ctx }: { ctx: StepCtx }) {
       <div className="setup-block">
         <h4>Test</h4>
         {noVoice && <p className="setup-text">{NO_VOICE}</p>}
-        {noCounter && <p className="setup-text">Der Sprachdienst meldet keine erkannten Wörter. Starte kushim neu, dann geht der Test.</p>}
+        {noCounter && <p className="setup-text">{NO_COUNTER}</p>}
         <p className="setup-big" aria-live="polite">
           {test.phase === "run" ? `Sag jetzt ein Wake Word … ${test.left}`
             : test.phase === "hit" ? `erkannt: ${test.word || "unbekannt"}`
