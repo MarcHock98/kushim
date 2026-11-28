@@ -307,12 +307,14 @@ class TalkLoop:
 def build_live(root: Path, out_device: int | None, in_device: int | None = None,
                commands: Any = None, wake_names: Iterable[str] = (),
                whisper_device: str = "cuda", whisper_index: int = 0, tasks: Any = None,
-               on_note: Callable[[str], None] = lambda s: None):
+               on_note: Callable[[str], None] = lambda s: None, rufname: str = ""):
     """Echte Komponenten. Antworten kommen von Claude Code über den kushim-Channel (Roadmap v2 B4); `pipeline.chat` ist ein
     `ClaudeChat` mit `announcement()` für verspätete Antworten. Freigaben gibt es nie per Stimme (keine Sprecher-Prüfung).
 
     Reihenfolge: zuerst Whisper (größter GPU-Verbraucher), danach der Sprachausgabe-Worker (Kokoro „Martin“, eigener Prozess,
-    auf derselben Karte; ohne Karte auf dem Prozessor). `pipeline.tts` ist der Worker (Zustand, Beenden)."""
+    auf derselben Karte; ohne Karte auf dem Prozessor). `pipeline.tts` ist der Worker (Zustand, Beenden).
+    `rufname`: eigener Rufname aus config.toml ("" = kushim). Geht an Whisper (Hinweistext), an die Pipeline (Notaus und
+    Abschaltsätze auch mit dem Namen) und an den Speaker (Imitationsprüfung auch mit dem Namen)."""
     import threading
 
     from ..channel.bridge import Bridge
@@ -321,7 +323,7 @@ def build_live(root: Path, out_device: int | None, in_device: int | None = None,
     from .claude_chat import ClaudeChat
     from .dialog import Dialog
     from .earcon import chime_wav, hint_wav
-    from .stt import SpeechToText
+    from .stt import SpeechToText, vocab_hint
     from .tts import SentenceCache, Speaker
     from .ttsworker import KokoroWorker
 
@@ -329,10 +331,11 @@ def build_live(root: Path, out_device: int | None, in_device: int | None = None,
     os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")   # Kartennummern wie in nvidia-smi
     if whisper_device == "cuda":
         stt = SpeechToText.from_local(str(root / "models" / "whisper-large-v3-turbo"), device="cuda",
-                                      compute_type="float16", device_index=whisper_index)
+                                      compute_type="float16", device_index=whisper_index,
+                                      hint=vocab_hint(rufname))
     else:                             # ohne NVIDIA-Karte oder per Einstellung: Prozessor
         stt = SpeechToText.from_local(str(root / "models" / "whisper-large-v3-turbo"), device="cpu",
-                                      compute_type="int8")
+                                      compute_type="int8", hint=vocab_hint(rufname))
     worker = KokoroWorker.for_root(root, "cuda" if whisper_device == "cuda" else "cpu", device_id=whisper_index)
     worker.on_note = on_note
     worker.start()
@@ -345,6 +348,7 @@ def build_live(root: Path, out_device: int | None, in_device: int | None = None,
     speaker.chime = chime_wav()                 # Signalton vor kushims eigenen Ansagen (Freigabe, Notaus), nie vor `sprich`
     speaker.hint = hint = hint_wav()            # Stimme ausgefallen: Hinweiston, der Text steht im Fenster
     speaker.on_unspoken = lambda text: on_note(f"Ohne Stimme: {text}")
+    speaker.rufname = rufname                   # Imitationsprüfung auch mit dem eigenen Namen
     threading.Thread(target=cache.warm, kwargs={"stop": lambda: kill.fired}, daemon=True, name="kushim-tts-warm").start()
 
     def ack() -> None:
@@ -357,6 +361,6 @@ def build_live(root: Path, out_device: int | None, in_device: int | None = None,
     tasks = tasks if tasks is not None else TaskRegistry()
     bridge = Bridge(root)
     pipeline = Pipeline(stt, ClaudeChat(bridge, tasks), speaker, dialog, kill, commands=commands,
-                        wake_names=tuple(wake_names), tasks=tasks)
+                        wake_names=tuple(wake_names), tasks=tasks, rufname=rufname)
     pipeline.tts = worker
     return pipeline, kill, mic, ack

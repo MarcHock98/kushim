@@ -65,6 +65,27 @@ def config_path() -> Path:
     return Path(os.environ.get("APPDATA", Path.home())) / "kushim" / "config.toml"
 
 
+NAME_INVALID = "Rufname ungültig, es gilt kushim"
+
+
+def _assistent_name(raw: object) -> tuple[str, str]:
+    """[assistent] name aus der Datei: (geprüfter Name, Hinweis). Leer oder fehlend: ("", ""); ungültig: ("", NAME_INVALID)."""
+    from . import rufname
+    if isinstance(raw, str) and not raw.strip():
+        return "", ""
+    try:
+        return rufname.check(raw), ""
+    except rufname.RufnameFehler:
+        return "", NAME_INVALID
+
+
+def effective_name(cfg: "Config | None") -> str:
+    """Der wirksame Rufname: der Eintrag aus `cfg`, sonst „kushim“ (`rufname.DEFAULT`)."""
+    from . import rufname
+    name = getattr(cfg, "assistent_name", "") if cfg is not None else ""
+    return name if isinstance(name, str) and name else rufname.DEFAULT
+
+
 @dataclass
 class Config:
     memory_location: str = "local:~/kushim-vault"
@@ -77,6 +98,8 @@ class Config:
     audio_out: str = ""            # gemerktes Ausgabegerät ([audio] out), "" = Systemstandard; `--out` hat Vorrang
     claude_model: str = "sonnet"   # Modell der kushim-Sitzung (--model); "" = Standard von Claude Code. Geprüft in channel/launch.py
     claude_effort: str = "high"    # Aufwand (--effort); "" = Standard von Claude Code
+    assistent_name: str = ""       # Rufname ([assistent] name), geprüft mit rufname.check; "" = Standard „kushim“
+    assistent_name_note: str = ""  # Hinweis für doctor, wenn der Eintrag ungültig war (dann gilt kushim)
     path: Path | None = field(default=None, repr=False)
 
     @classmethod
@@ -93,6 +116,9 @@ class Config:
         audio = data.get("audio", {})
         audio = audio if isinstance(audio, dict) else {}
         model, effort = claude.get("model", cls.claude_model), claude.get("effort", cls.claude_effort)
+        assistent = data.get("assistent", {})
+        assistent = assistent if isinstance(assistent, dict) else {}
+        name, note = _assistent_name(assistent.get("name", ""))
         return cls(
             memory_location=mem.get("location", cls.memory_location),
             backup_target=bak.get("target", ""),
@@ -103,6 +129,8 @@ class Config:
             audio_out=device_name(audio.get("out", "")),
             claude_model=model.strip().lower() if isinstance(model, str) else repr(model),      # kein Text: fällt bei der Prüfung durch
             claude_effort=effort.strip().lower() if isinstance(effort, str) else repr(effort),
+            assistent_name=name,
+            assistent_name_note=note,
             path=path,
         )
 
@@ -123,6 +151,16 @@ class Config:
             clean.append(e)
         self._set_keys("claude", {"folders": clean})
         self.claude_folders = tuple(clean)
+
+    def set_assistent_name(self, name: str) -> None:
+        """Schreibt nur `name` im Abschnitt [assistent] (geprüft mit `rufname.check`, "" = Standard); übrige Datei bleibt
+        erhalten. Atomar. Ungültiger Name: `RufnameFehler` (ein ValueError), nichts geschrieben."""
+        from . import rufname
+        if not isinstance(name, str):
+            raise rufname.RufnameFehler("bad_chars")
+        clean = rufname.check(name) if name.strip() else ""
+        self._set_keys("assistent", {"name": clean})
+        self.assistent_name, self.assistent_name_note = clean, ""
 
     def set_memory_location(self, location: str) -> None:
         """Schreibt nur `location` im Abschnitt [memory]; übrige Datei bleibt erhalten. Atomar."""

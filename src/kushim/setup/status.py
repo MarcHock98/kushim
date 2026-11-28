@@ -19,7 +19,7 @@ TITLES = {
     "system": "Systemcheck und Vault",
     "claude": "Claude Code",
     "audio_voice": "Mikrofon und Lautsprecher",
-    "wake_words": "Wake Words",
+    "wake_words": "Name und Wake Words",
     "folder": "Arbeitsordner",
     "safety": "Sicherheit und Notaus",
 }

@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
 
+from .. import rufname as _rufname
 from ..safety.killswitch import KillSwitch, is_kill_phrase
 from ..tasks import TaskRegistry, is_cancel_phrase
 from .dialog import Dialog, State
@@ -192,7 +193,10 @@ class Pipeline:
                  kill: KillSwitch,
                  history_limit: int = 6,
                  commands: Any = None, wake_names: Sequence[str] = (), tasks: TaskRegistry | None = None,
-                 notes: Any = None, tuning: Any = None):
+                 notes: Any = None, tuning: Any = None, rufname: str = ""):
+        # `rufname`: eigener Rufname (beim Start aus config.toml). Notaus und Abschaltsätze gelten zusätzlich mit ihm
+        # („Nova stopp“ wie „kushim stopp“); alle bisherigen Wörter gelten unverändert. "" = nur kushim (wie bisher).
+        self.rufname = rufname
         # `tuning`: Mikrofon-Schwellen zur Laufzeit (`LiveTuning`), optional. Dann wirkt der Sprachbefehl „Mikrofon
         # empfindlicher/weniger empfindlich/normal“ lokal (nie an Claude, nie gespeichert).
         self.tuning = tuning
@@ -219,6 +223,25 @@ class Pipeline:
         self.commands = commands          # Sprachbefehle ohne LLM (`handle(text, verified, strong)`), optional
         self.history: list[dict[str, str]] = []
         self.history_limit = history_limit
+
+    def _kill_text(self, text: str) -> str | None:
+        """Der Text, mit dem der Notaus auslöst: der erkannte Text selbst oder seine Fassung mit „kushim“ statt des Rufnamens
+        („Nova stopp“ -> „kushim stopp“). None: kein Notaus. Nur zusätzlich, die bisherige Prüfung bleibt zuerst."""
+        if is_kill_phrase(text):
+            return text
+        if self.rufname:
+            folded = _rufname.as_kushim(text, self.rufname)
+            if folded != text and is_kill_phrase(folded):
+                return folded
+        return None
+
+    def _is_shutdown(self, text: str) -> bool:
+        if is_shutdown_phrase(text):
+            return True
+        if not self.rufname:
+            return False
+        folded = _rufname.as_kushim(text, self.rufname)
+        return folded != text and is_shutdown_phrase(folded)
 
     def _since(self) -> float:
         return time.monotonic() - self._t0
@@ -260,8 +283,9 @@ class Pipeline:
         text = self.stt.transcribe(pcm).text
         if not text:
             return False
-        if is_kill_phrase(text):                  # "Notaus" als Zwischenruf: zuerst, wie im normalen Notaus-Pfad
-            self.kill.on_transcript(text)
+        kill_text = self._kill_text(text)
+        if kill_text is not None:                 # "Notaus" als Zwischenruf: zuerst, wie im normalen Notaus-Pfad
+            self.kill.on_transcript(kill_text)
             self._interrupted.set()
             self._forget()
             self.dialog.halt()
@@ -339,8 +363,9 @@ class Pipeline:
         if not text:
             return Result("", "", "empty")
         self._forget()                            # neue Nutzerrunde: nichts aus früheren Ausgaben zählt mehr zum Prüffenster
-        if is_kill_phrase(text):
-            self.kill.on_transcript(text)
+        kill_text = self._kill_text(text)
+        if kill_text is not None:
+            self.kill.on_transcript(kill_text)
             self.dialog.halt()
             return Result(text, "", "killed", entry=self._note("heard", "", "", "killed"))    # ohne Text, nur „Notaus erkannt“
         raw, text = text, strip_wake_words(text, self.wake_names)
@@ -359,7 +384,7 @@ class Pipeline:
             self._drop(entry, "end_conversation")
             self.speaker.say([END_REPLY])
             return Result(text, END_REPLY, "end_conversation", entry=entry)
-        if is_shutdown_phrase(text):                     # kushim beenden
+        if self._is_shutdown(text):                      # kushim beenden (auch „beende Nova“)
             self._drop(entry, "shutdown")
             self.speaker.say([SHUTDOWN_REPLY])
             return Result(text, SHUTDOWN_REPLY, "shutdown", entry=entry)
