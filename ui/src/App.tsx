@@ -413,11 +413,7 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
   }, [doKill]);
 
   const closeShown = useCallback(() => staged(() => setShown(null)), []);
-  const shownRef = useRef(shown);
-  shownRef.current = shown;
-  useEffect(() => {                                     // neue Frage: zurück zum Gespräch, der Kern kommt groß in die Mitte
-    if (voice.active && voice.state === "listening" && shownRef.current) closeShown();
-  }, [voice.active, voice.state, closeShown]);
+  // Eine Ansicht bleibt offen, auch wenn der Nutzer dazwischenspricht. Nur Esc oder "schließe es" schließt sie.
   useEffect(() => {
     if (!shown || compact) return;                      // im kleinen Fenster ist die Bühne nicht zu sehen: Esc schliesst dort nichts
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !(e.target as HTMLElement | null)?.closest?.(".approval")) closeShown(); };

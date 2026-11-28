@@ -86,6 +86,8 @@ INSTRUCTIONS = (
     "Wenn Sehen hilft (Rechenweg, Zahlen, Kurse, Tabellen, mehrere Quellen, Systemzustand), rufe zusätzlich das Werkzeug "
     "`zeige` auf: Es zeigt die Ansicht im kushim-Fenster. `sprich` bleibt trotzdem kurz. Für ein reines Gespräch kein `zeige`. "
     "Öffne die Ansicht von dir aus, auch wenn der Nutzer nicht \"zeig\" sagt, sobald etwas besser zu sehen als zu hören ist. "
+    "Eine geöffnete Ansicht bleibt stehen, bis der Nutzer sagt, sie soll zu: Setze schliessen nie von dir aus und räume sie "
+    "nicht nach kurzer Zeit wieder ab. "
     "Bittet er danach um etwas \"nochmal anders\", \"genauer\" oder \"speziell\", zeige eine andere Darstellung (andere Art oder "
     "andere Bausteine) mit mehr Einzelheiten, und sprich dazu nur kurz. "
     "Sagt er \"schließe es\" (auch \"okay, schließe es\" oder ähnlich), räume die zuletzt gezeigte Ansicht mit `zeige` und "

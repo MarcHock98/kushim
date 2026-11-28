@@ -63,11 +63,12 @@ describe("Bühne", () => {
     expect(stage()).toHaveAttribute("data-mode", "dialog");
   });
 
-  it("eine neue Frage (Zuhören) bringt das Gespräch zurück", async () => {
+  it("eine neue Frage (Zuhören) schließt die offene Ansicht nicht", async () => {
     const sock = await open();
     await showSystem(sock);
     sock.current!.voice = { active: true, state: "listening", level: 0.3 };
-    await waitFor(() => expect(stage()).toHaveAttribute("data-mode", "dialog"), { timeout: 3000 });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(stage()).toHaveAttribute("data-mode", "zeige");
   });
 
   it("Verlauf und Claude stehen in der Übersicht", async () => {
