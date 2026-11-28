@@ -17,7 +17,9 @@ hängt je Start und Ende eines Unter-Agenten eine Zeile an `run/agents.jsonl` an
 Sperre für Unter-Agenten: ein zweiter `PreToolUse`-Eintrag mit dem matcher `mcp__nutzer__.*` ruft `channel/kanal_hook.py` auf
 (gleiche Exec-Form). Er endet mit 2 (gesperrt), sobald die Eingabe ein `agent_id` trägt (Aufruf aus einem Unter-Agenten) oder
 nicht lesbar ist; nur im Hauptfaden endet er still mit 0. Vor dem Start prüft `kanal_hook_selbsttest` das am echten Prozess;
-schlägt das fehl, startet die Sitzung nicht (`HookFehler`).
+schlägt das fehl, startet die Sitzung nicht (`HookFehler`). Ebenso nicht, wenn eine Einstellungsdatei (`einstellungs_dateien`)
+`disableAllHooks` oder `allowManagedHooksOnly` auf true setzt (`pruefe_hook_einstellungen`); `claude_env` lässt
+`CLAUDE_CODE_SIMPLE` weg. Der Kanal-Hook hat eine eigene Zeitgrenze (KANAL_HOOK_TIMEOUT_S, 30 s).
 """
 from __future__ import annotations
 
@@ -54,6 +56,9 @@ KANAL_HOOK = Path(__file__).resolve().with_name("kanal_hook.py")   # sperrt mcp_
 AGENT_MATCHER = "Agent|Task"
 AGENT_HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 AGENT_HOOK_TIMEOUT_S = 5                       # Claude Code bricht den Hook spätestens hier ab; das Skript endet nach 2 s selbst
+# Eigene, größere Zeitgrenze für den Kanal-Hook: bricht Claude Code ihn selbst ab (z. B. Python startet wegen eines
+# Virenscanners langsam), läuft der Aufruf weiter, die Sperre wäre offen. Das Skript endet weiter nach 2 s selbst mit 2.
+KANAL_HOOK_TIMEOUT_S = 30
 KANAL_MATCHER = "mcp__nutzer__.*"              # alle Werkzeuge des Sprachkanals (SERVER_NAME)
 KANAL_HOOK_TEST_TIMEOUT_S = 20
 CREATE_NEW_CONSOLE = 0x00000010               # Windows: Claude bekommt ein eigenes, sichtbares Terminalfenster
@@ -91,9 +96,9 @@ class HookFehler(RuntimeError):
     """Der Selbsttest der Kanal-Sperre ist fehlgeschlagen: die kushim-Sitzung startet nicht."""
 
 
-def _hook_entry(python: str, script: Path) -> dict[str, Any]:
+def _hook_entry(python: str, script: Path, timeout: int = AGENT_HOOK_TIMEOUT_S) -> dict[str, Any]:
     return {"type": "command", "command": str(Path(python).absolute()).replace("\\", "/"),
-            "args": ["-I", str(Path(script).resolve()).replace("\\", "/")], "timeout": AGENT_HOOK_TIMEOUT_S}
+            "args": ["-I", str(Path(script).resolve()).replace("\\", "/")], "timeout": timeout}
 
 
 def hook_settings(python: str = sys.executable, script: Path = AGENT_HOOK, kanal: Path = KANAL_HOOK) -> dict[str, Any]:
@@ -102,8 +107,55 @@ def hook_settings(python: str = sys.executable, script: Path = AGENT_HOOK, kanal
     (`PreToolUse`, matcher KANAL_MATCHER) gibt nie stdout aus und endet mit 0 (Hauptfaden) oder 2 (gesperrt)."""
     hooks: dict[str, Any] = {event: [{"matcher": AGENT_MATCHER, "hooks": [_hook_entry(python, script)]}]
                              for event in AGENT_HOOK_EVENTS}
-    hooks["PreToolUse"].append({"matcher": KANAL_MATCHER, "hooks": [_hook_entry(python, kanal)]})
+    hooks["PreToolUse"].append({"matcher": KANAL_MATCHER, "hooks": [_hook_entry(python, kanal, KANAL_HOOK_TIMEOUT_S)]})
     return {"hooks": hooks}
+
+
+# Schlüssel, mit denen Claude Code die Hooks aus `--settings` nicht ausführen würde (dann wäre die Kanal-Sperre offen).
+HOOK_AUS_SCHLUESSEL = ("disableAllHooks", "allowManagedHooksOnly")
+# Verwaltete Einstellungen unter Windows: welcher der beiden Pfade gilt, ist nicht belegt; beide werden versucht.
+MANAGED_SETTINGS = (Path("C:/Program Files/ClaudeCode/managed-settings.json"),
+                    Path("C:/ProgramData/ClaudeCode/managed-settings.json"))
+
+
+def einstellungs_dateien(folder: Path, home: Path | None = None, env: dict[str, str] | None = None,
+                         managed: tuple[Path, ...] = MANAGED_SETTINGS) -> list[Path]:
+    """Die Einstellungsdateien, die Claude Code für eine Sitzung im Ordner `folder` lesen kann: Nutzer (`~/.claude`, dazu
+    `CLAUDE_CONFIG_DIR`, falls gesetzt), Projekt (`.claude/settings.json`, `.claude/settings.local.json`) und verwaltet."""
+    home = Path.home() if home is None else Path(home)
+    src = os.environ if env is None else env
+    dateien = [home / ".claude" / "settings.json"]
+    cfg = (src.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if cfg:
+        dateien.append(Path(cfg) / "settings.json")
+    dateien += [Path(folder) / ".claude" / "settings.json", Path(folder) / ".claude" / "settings.local.json", *managed]
+    return dateien
+
+
+def hooks_abgeschaltet(dateien: list[Path]) -> tuple[Path, str] | None:
+    """Rein und nur lesend: (Datei, Schlüssel) der ersten Datei, in der oben `disableAllHooks` oder `allowManagedHooksOnly`
+    auf `true` steht, sonst None. Fehlende, unlesbare oder kaputte Dateien gelten als "nichts gesetzt"; ein gleichnamiger
+    Schlüssel tiefer in der Datei zählt nicht. Vom Inhalt wird nichts zurückgegeben oder ausgegeben."""
+    for pfad in dateien:
+        try:
+            data = json.loads(Path(pfad).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        for schluessel in HOOK_AUS_SCHLUESSEL:
+            if data.get(schluessel) is True:
+                return Path(pfad), schluessel
+    return None
+
+
+def pruefe_hook_einstellungen(dateien: list[Path]) -> None:
+    """HookFehler, wenn eine Einstellungsdatei Claude Code anweist, die Hooks nicht auszuführen (Sitzung startet nicht)."""
+    fund = hooks_abgeschaltet(dateien)
+    if fund is not None:
+        pfad, schluessel = fund
+        raise HookFehler(f"in {pfad} steht \"{schluessel}\": true, damit würde Claude Code die Kanal-Sperre nicht ausführen. "
+                         f"Entferne den Eintrag oder setze ihn auf false")
 
 
 def kanal_hook_selbsttest(python: str = sys.executable, script: Path = KANAL_HOOK,
@@ -194,7 +246,9 @@ def visible(argv: list[str]) -> list[str]:
 
 
 def claude_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    env = clean_env(base)
+    # Ohne CLAUDE_CODE_SIMPLE: im einfachen Modus führte Claude Code die Hooks aus `--settings` nicht aus, die Kanal-Sperre
+    # wäre offen. Nur hier (kushim-Sitzung: Start, attach, stop); `clean_env` für andere Aufrufer bleibt unverändert.
+    env = {k: v for k, v in clean_env(base).items() if k.upper() != "CLAUDE_CODE_SIMPLE"}
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     # Ohne Telemetrie lädt Claude Code keine Funktionsschalter, und der Schalter für Channels gilt als aus ("channels feature
     # is not currently available", alle kushim-Sitzungen bis 2026-11-23). Diese Variable lässt Claude Code die lokal
@@ -209,11 +263,14 @@ def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subp
            hook_test: Callable[[], None] | None = None) -> Any:
     """Startet Claude Code mit dem Channel im Ordner `folder` in einem eigenen Fenster (bewusst sichtbar: das ist die Oberfläche).
     Gibt den Fensterprozess zurück; seine Sitzungs-ID steht danach in `run/claude-session.txt`.
-    `hook_test`: Selbsttest der Kanal-Sperre; mit dem echten Popen immer `kanal_hook_selbsttest` (nicht abschaltbar), Tests
-    mit einem Ersatz-Popen setzen ihn selbst. Wirft HookFehler, bevor irgendetwas gestartet wird."""
+    `hook_test`: Selbsttest der Kanal-Sperre; mit dem echten Popen immer `kanal_hook_selbsttest` und danach
+    `pruefe_hook_einstellungen` für die Einstellungsdateien von `folder` (beides nicht abschaltbar), Tests mit einem
+    Ersatz-Popen setzen ihn selbst. Wirft HookFehler, bevor irgendetwas gestartet wird."""
     argv_check = check_options(model, effort)                 # vor jeder Datei-Änderung: ungültige Werte starten nichts
     if hook_test is None and popen is subprocess.Popen:
-        hook_test = kanal_hook_selbsttest
+        def hook_test() -> None:
+            kanal_hook_selbsttest()
+            pruefe_hook_einstellungen(einstellungs_dateien(folder))
     if hook_test is not None:
         hook_test()                                           # fail-closed: ohne funktionierende Sperre kein Start
     config = write_mcp_config(root)

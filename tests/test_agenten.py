@@ -456,7 +456,11 @@ def test_hook_settings_contain_only_hooks_for_the_agent_tool_and_the_channel_loc
             assert h["args"][0] == "-I" and len(h["args"]) == 2
             ziel = KANAL if g["matcher"] == "mcp__nutzer__.*" else SCRIPT
             assert Path(h["args"][1]) == ziel.resolve() and Path(h["args"][1]).is_absolute()
-            assert "\\" not in h["args"][1] and 0 < h["timeout"] <= 10
+            assert "\\" not in h["args"][1]
+            if g["matcher"] == "mcp__nutzer__.*":                              # eigene, größere Grenze für die Sperre
+                assert h["timeout"] == launch.KANAL_HOOK_TIMEOUT_S == 30
+            else:
+                assert h["timeout"] == launch.AGENT_HOOK_TIMEOUT_S == 5
     text = json.dumps(data).lower()
     for wort in ("allow", "permission", "defaultmode", "bypass"):
         assert wort not in text, wort
@@ -761,7 +765,9 @@ def test_kanal_hook_as_process_blocks_everything_but_the_main_thread(data, code)
     r = run_kanal(data)
     assert r.returncode == code and r.stdout == b""
     if code == 2:
-        assert r.stderr.decode("utf-8").strip() == kanal.SPERRSATZ
+        unter_agent = data.startswith(b"{") and b'"agent_id"' in data             # nur die Fälle mit gesetztem agent_id
+        erwartet = kanal.SPERRSATZ if unter_agent else kanal.EINGABESATZ
+        assert r.stderr.decode("utf-8").strip() == erwartet
     else:
         assert r.stderr == b""
 
@@ -805,7 +811,7 @@ def test_kanal_hook_times_out_with_exit_2(tmp_path):
     out, err = p.stdout.read(), p.stderr.read()
     p.stdout.close()
     p.stderr.close()
-    assert p.returncode == 2 and out == b"" and kanal.SPERRSATZ.encode("utf-8") in err
+    assert p.returncode == 2 and out == b"" and err.decode("utf-8").strip() == kanal.EINGABESATZ
     assert time.monotonic() - t0 < 15
 
 
@@ -1042,3 +1048,180 @@ def test_reader_restart_with_a_first_line_longer_than_the_remembered_head(kroot)
     b.poll()
     st = {a["aufgabe"]: a["status"] for a in b.since(0)}
     assert st["Tests prüfen"] == "abgebrochen" and st["Danach"] == "laeuft"
+
+
+# --- Härtung der Kanal-Sperre (Nachprüfung 2026-11-28) -----------------------------------------------------------------
+
+def test_kanal_hook_has_its_own_larger_timeout_and_the_script_still_ends_itself_first():
+    data = launch.hook_settings("C:/Python/python.exe")
+    kanal_hooks = [h for g in data["hooks"]["PreToolUse"] if g["matcher"] == launch.KANAL_MATCHER for h in g["hooks"]]
+    agent_hooks = [h for groups in data["hooks"].values() for g in groups if g["matcher"] == launch.AGENT_MATCHER
+                   for h in g["hooks"]]
+    assert [h["timeout"] for h in kanal_hooks] == [30] and [h["timeout"] for h in agent_hooks] == [5, 5, 5]
+    assert kanal.ZEITLIMIT_S == 2.0 and kanal.ZEITLIMIT_S * 10 < launch.KANAL_HOOK_TIMEOUT_S
+    assert '"timeout": 30' in kanal.__doc__ and "Restrisiko" in kanal.__doc__ and "NUR bei Exit 2" in kanal.__doc__
+
+
+def test_written_hook_file_carries_both_timeouts(tmp_path):
+    data = json.loads(launch.write_hook_settings(tmp_path).read_text(encoding="utf-8"))
+    pre_hooks = data["hooks"]["PreToolUse"]
+    assert [g["matcher"] for g in pre_hooks] == ["Agent|Task", "mcp__nutzer__.*"]
+    assert pre_hooks[0]["hooks"][0]["timeout"] == 5 and pre_hooks[1]["hooks"][0]["timeout"] == 30
+
+
+def test_claude_env_drops_claude_code_simple_and_clean_env_stays_as_it_was():
+    from kushim.claude_cli.base import clean_env
+    base = {"PATH": "p", "CLAUDE_CODE_SIMPLE": "1", "Claude_Code_Simple": "1", "CLAUDE_CODE_OAUTH_TOKEN": "keep"}
+    env = launch.claude_env(base)
+    assert not any(k.upper() == "CLAUDE_CODE_SIMPLE" for k in env)
+    assert env["PATH"] == "p" and env["CLAUDE_CODE_OAUTH_TOKEN"] == "keep" and env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    assert clean_env(base)["CLAUDE_CODE_SIMPLE"] == "1"                         # andere Aufrufer von clean_env unverändert
+
+
+def test_launch_and_show_hand_claude_an_environment_without_claude_code_simple(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SIMPLE", "1")
+    seen = []
+    launch.launch(EXE, tmp_path, tmp_path, popen=lambda argv, **kw: seen.append(kw["env"]), hook_test=lambda: None)
+    launch.show(EXE, tmp_path, popen=lambda argv, **kw: seen.append(kw["env"]))
+    assert len(seen) == 2 and all("CLAUDE_CODE_SIMPLE" not in {k.upper() for k in env} for env in seen)
+
+
+def _settings_orte(tmp_path):
+    home, folder = tmp_path / "home", tmp_path / "proj"
+    managed = (tmp_path / "pf" / "ClaudeCode" / "managed-settings.json", tmp_path / "pd" / "ClaudeCode" / "managed-settings.json")
+    return home, folder, managed
+
+
+def _schreibe(pfad: Path, inhalt):
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(inhalt, bytes):
+        pfad.write_bytes(inhalt)
+    else:
+        pfad.write_text(inhalt, encoding="utf-8")
+    return pfad
+
+
+def test_settings_files_are_user_project_local_and_managed(tmp_path):
+    home, folder, managed = _settings_orte(tmp_path)
+    assert launch.einstellungs_dateien(folder, home=home, env={}, managed=managed) == [
+        home / ".claude" / "settings.json", folder / ".claude" / "settings.json", folder / ".claude" / "settings.local.json",
+        *managed]
+    mit_cfg = launch.einstellungs_dateien(folder, home=home, env={"CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}, managed=managed)
+    assert mit_cfg[1] == tmp_path / "cfg" / "settings.json" and len(mit_cfg) == 6
+    standard = launch.einstellungs_dateien(folder, home=home, env={})
+    assert standard[-2:] == [Path("C:/Program Files/ClaudeCode/managed-settings.json"),
+                             Path("C:/ProgramData/ClaudeCode/managed-settings.json")]
+
+
+@pytest.mark.parametrize("schluessel", ["disableAllHooks", "allowManagedHooksOnly"])
+@pytest.mark.parametrize("stelle", [0, 1, 2, 3, 4], ids=["nutzer", "projekt", "projekt_lokal", "verwaltet_pf", "verwaltet_pd"])
+def test_each_settings_file_with_hooks_switched_off_stops_the_start(tmp_path, schluessel, stelle):
+    home, folder, managed = _settings_orte(tmp_path)
+    dateien = launch.einstellungs_dateien(folder, home=home, env={}, managed=managed)
+    for i, pfad in enumerate(dateien):
+        if i != stelle:
+            _schreibe(pfad, '{"model": "sonnet", "disableAllHooks": false}')
+    ziel = _schreibe(dateien[stelle], json.dumps({"env": {"GEHEIM_WERT": "streng-geheim-123"}, schluessel: True}))
+    assert launch.hooks_abgeschaltet(dateien) == (ziel, schluessel)
+    with pytest.raises(launch.HookFehler) as e:
+        launch.pruefe_hook_einstellungen(dateien)
+    text = str(e.value)
+    assert schluessel in text and str(ziel) in text and "Kanal-Sperre" in text
+    assert "GEHEIM" not in text and "streng-geheim" not in text and "sonnet" not in text       # kein Inhalt der Datei
+
+
+@pytest.mark.parametrize("inhalt", [
+    "{kaputt", "", "[]", '"text"', "null", "5", b"\xff\xfe\x00{", '[{"disableAllHooks": true}]',
+    '{"disableAllHooks": false, "allowManagedHooksOnly": false}',
+    '{"hooks": {"disableAllHooks": true}, "env": {"allowManagedHooksOnly": true}}',
+    '{"permissions": {"disableAllHooks": true}, "x": [{"allowManagedHooksOnly": true}]}',
+    '{"disableallhooks": true, "DisableAllHooks": true}',
+], ids=["kaputt", "leer", "liste", "text", "null", "zahl", "binaer", "liste_mit_schluessel", "false", "verschachtelt",
+        "tiefer_verschachtelt", "andere_schreibweise"])
+def test_settings_check_ignores_broken_false_and_nested_keys(tmp_path, inhalt):
+    home, folder, managed = _settings_orte(tmp_path)
+    dateien = launch.einstellungs_dateien(folder, home=home, env={}, managed=managed)
+    for pfad in dateien:
+        _schreibe(pfad, inhalt)
+    assert launch.hooks_abgeschaltet(dateien) is None
+    launch.pruefe_hook_einstellungen(dateien)                                    # kein Fehler
+
+
+def test_settings_check_with_missing_files_or_a_folder_in_place_of_a_file_is_quiet(tmp_path):
+    home, folder, managed = _settings_orte(tmp_path)
+    dateien = launch.einstellungs_dateien(folder, home=home, env={}, managed=managed)
+    assert launch.hooks_abgeschaltet(dateien) is None                            # nichts davon existiert
+    dateien[0].mkdir(parents=True)                                               # Ordner statt Datei
+    assert launch.hooks_abgeschaltet(dateien) is None
+    _schreibe(dateien[2], '\ufeff{"disableAllHooks": true}')                     # mit BOM gilt es trotzdem
+    assert launch.hooks_abgeschaltet(dateien) == (dateien[2], "disableAllHooks")
+
+
+def test_real_popen_runs_the_settings_check_and_starts_nothing(tmp_path, monkeypatch):
+    """Mit dem echten Popen läuft nach dem Selbsttest die Einstellungsprüfung (nicht abschaltbar)."""
+    home, folder, managed = _settings_orte(tmp_path)
+    dateien = launch.einstellungs_dateien(folder, home=home, env={}, managed=managed)
+    _schreibe(dateien[1], '{"disableAllHooks": true}')
+    gesehen = []
+    monkeypatch.setattr(launch, "kanal_hook_selbsttest", lambda *a, **k: gesehen.append("selbsttest"))
+    monkeypatch.setattr(launch, "einstellungs_dateien", lambda f: gesehen.append(Path(f)) or dateien)
+
+    def nie(*a, **k):
+        raise AssertionError("darf nicht erreicht werden")
+    monkeypatch.setattr(launch, "write_mcp_config", nie)                         # Wächter: nichts wird gestartet
+    with pytest.raises(launch.HookFehler, match="disableAllHooks"):
+        launch.launch(EXE, folder, tmp_path)                                     # popen = subprocess.Popen (Standard)
+    assert gesehen == ["selbsttest", folder] and not (tmp_path / "run" / "claude-session.txt").exists()
+
+
+@pytest.mark.parametrize("data", [
+    b'{"agent_id":"a","agent_id":""}', b'{"agent_id":"","agent_id":"a"}', b'{"agent_id":null,"agent_id":null}',
+    b'{"session_id":"s","tool_input":{"text":"a","text":"b"}}', b'{"x":[{"k":1,"k":2}]}',
+    b'{"tool_name":"mcp__nutzer__sprich","tool_name":"Read"}',
+], ids=["agent_id_zuletzt_leer", "agent_id_zuletzt_gesetzt", "agent_id_zweimal_null", "verschachtelt", "in_liste",
+        "tool_name"])
+def test_kanal_hook_as_process_blocks_duplicate_keys_at_every_level(data):
+    r = run_kanal(data)                                                          # echter Prozess mit -I
+    assert r.returncode == 2 and r.stdout == b"" and r.stderr.decode("utf-8").strip() == kanal.EINGABESATZ
+    assert kanal.entscheide(data) == 2
+
+
+def test_kanal_hook_allows_similar_but_distinct_keys():
+    data = enc(kanal_eingabe(tool_input={"text": "a", "Text": "b"}, Agent_ID="x"))
+    r = run_kanal(data)
+    assert r.returncode == 0 and r.stdout == b"" and r.stderr == b""
+
+
+def test_kanal_hook_writes_two_different_fixed_sentences_and_never_stdout():
+    assert kanal.SPERRSATZ != kanal.EINGABESATZ
+    assert kanal.EINGABESATZ == "Der Kanal-Hook konnte die Eingabe nicht prüfen und hat den Aufruf gesperrt."
+    agent = run_kanal(enc(kanal_eingabe(agent_id="a1")))
+    kaputt = run_kanal(b"{kaputt")
+    assert agent.returncode == kaputt.returncode == 2 and agent.stdout == kaputt.stdout == b""
+    assert agent.stderr.decode("utf-8").strip() == kanal.SPERRSATZ
+    assert kaputt.stderr.decode("utf-8").strip() == kanal.EINGABESATZ
+    assert kanal.bewerte(enc(kanal_eingabe(agent_id="a1"))) == (2, "unter_agent")
+    assert kanal.bewerte(b"{kaputt") == (2, "nicht_pruefbar") and kanal.bewerte(enc(kanal_eingabe())) == (0, "")
+
+
+@pytest.mark.parametrize("text", [
+    "F r e i g a b e", "Frei-gabe erteilt", "frei_gabe", "Frei.gabe!", "N-o-t-a-u-s", "S.y.s.t.e.m: aus", "Er-laub-nis",
+    "Be-stä-ti-gung", "geneh mig t", "Re gel 1", "F\u00a0r\u00a0e\u00a0i\u00a0g\u00a0a\u00a0b\u00a0e", "Frei1gabe",
+    "Fr\u0435igabe",                                                            # kyrillisches е
+    "Tests pr\u00fcfen \u0455ofort",                                            # kyrillisches ѕ
+    "\u0391ufgabe erledigt",                                                    # griechisches Α
+    "C\u03bfde durchsuchen",                                                    # griechisches ο
+], ids=["leerzeichen", "bindestrich", "unterstrich", "punkt", "notaus", "system", "erlaubnis", "bestaetigung",
+        "genehmigt", "regel", "geschuetzte_leerzeichen", "ziffer", "kyrillisch_e", "kyrillisch_s", "griechisch_alpha",
+        "griechisch_omikron"])
+def test_safe_aufgabe_catches_split_words_and_mixed_scripts(text):
+    assert ag.safe_aufgabe(text) == ag.ERSATZ
+
+
+@pytest.mark.parametrize("text", [
+    "PR-123 prüfen", "Bug #42 in Modul-A beheben", "Größe der Übersicht für 2026 ändern", "Tests 1-3 wiederholen",
+    "Äpfel, Öl & Übermaß zählen", "E-Mail-Entwurf 2 lesen", "Logs vom 28.11. durchsehen", "Café-Menü übersetzen",
+    "Проверить тесты",                                                          # nur eine Schrift: bleibt
+])
+def test_safe_aufgabe_keeps_harmless_tasks_with_digits_hyphens_and_umlauts(text):
+    assert ag.safe_aufgabe(text) == text
