@@ -19,7 +19,7 @@ const TOKEN = "t".repeat(43);
 const WINDOW_CMDS = ["set_compact", "set_always_on_top", "grow_for_approval", "attention", "set_fullscreen", "is_fullscreen"];
 const POLLS = new Set(["safety.status", "voice.state", "approvals.get", "transcript.get", "safety.overview", "stage.get", "usage.get",
   "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks",
-  "werkstatt.get"]);
+  "werkstatt.get", "agents.get"]);
 
 const tauri = (on: boolean) => {
   const w = window as unknown as Record<string, unknown>;

@@ -10,6 +10,14 @@ sich kushim die Sitzungs-ID (`run/claude-session.txt`), beendet die Sitzung, wen
 Umgebung: `clean_env()` (keine fremden Schlüssel) plus `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (keine Telemetrie) und
 `CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF=1` (Channel-Schalter aus dem lokalen Zwischenspeicher, siehe `claude_env`).
 Modell und Aufwand: `--model sonnet --effort high` (config.toml [claude] model/effort, fester Satz, leer = Standard).
+Agenten-Übersicht: `--settings run/kushim-hooks.json`, bei jedem Start neu erzeugt (`write_hook_settings`). Die Datei enthält NUR
+Hooks (keine Freigaben, keine anderen Einstellungen): `PreToolUse`, `PostToolUse` und `PostToolUseFailure` mit dem matcher
+`Agent|Task` rufen `channel/agent_hook.py` mit kushims Python und `-I` auf (Exec-Form, keine Shell, absolute Pfade). Das Skript
+hängt je Start und Ende eines Unter-Agenten eine Zeile an `run/agents.jsonl` an; `launch` leert die Datei bei jedem Start.
+Sperre für Unter-Agenten: ein zweiter `PreToolUse`-Eintrag mit dem matcher `mcp__nutzer__.*` ruft `channel/kanal_hook.py` auf
+(gleiche Exec-Form). Er endet mit 2 (gesperrt), sobald die Eingabe ein `agent_id` trägt (Aufruf aus einem Unter-Agenten) oder
+nicht lesbar ist; nur im Hauptfaden endet er still mit 0. Vor dem Start prüft `kanal_hook_selbsttest` das am echten Prozess;
+schlägt das fehl, startet die Sitzung nicht (`HookFehler`).
 """
 from __future__ import annotations
 
@@ -38,6 +46,16 @@ SESSION_FILE = Path("run") / "claude-session.txt"
 RESTART_FILE = Path("run") / "restart.flag"       # Neustart-Marke: `kushim restart` legt sie ab, `kushim start` löscht sie
 RESTARTED_ENV = "KUSHIM_NACH_NEUSTART"          # gesetzt nur im durch Neustart erzeugten `kushim start` (Wert "1")
 USAGE_FILE = Path("run") / "usage.json"      # schreibt scripts/statusline.py nur für diese Sitzung (session_id = SESSION_FILE)
+HOOK_SETTINGS = Path("run") / "kushim-hooks.json"   # `--settings` der kushim-Sitzung: nur die Hooks der Agenten-Übersicht
+AGENTS_FILE = Path("run") / "agents.jsonl"          # schreibt channel/agent_hook.py; liest voice/agents.py
+AGENT_HOOK = Path(__file__).resolve().with_name("agent_hook.py")
+KANAL_HOOK = Path(__file__).resolve().with_name("kanal_hook.py")   # sperrt mcp__nutzer__* für Unter-Agenten
+# Werkzeugname des Agenten-Werkzeugs in Claude Code 2.1.329 ist `Agent` (früher `Task`; beide Namen werden erkannt).
+AGENT_MATCHER = "Agent|Task"
+AGENT_HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+AGENT_HOOK_TIMEOUT_S = 5                       # Claude Code bricht den Hook spätestens hier ab; das Skript endet nach 2 s selbst
+KANAL_MATCHER = "mcp__nutzer__.*"              # alle Werkzeuge des Sprachkanals (SERVER_NAME)
+KANAL_HOOK_TEST_TIMEOUT_S = 20
 CREATE_NEW_CONSOLE = 0x00000010               # Windows: Claude bekommt ein eigenes, sichtbares Terminalfenster
 # Vorab erlaubt (Claude Code 2.1.329: `--allowedTools`, Namen `mcp__<server>__<werkzeug>`): nur Vorlesen und Anzeigen über
 # kushim, dazu `entwickle` (legt nur einen Vorschlag ab; angenommen wird per Klick im Fenster, Freigabe des Nutzers P7 Stufe 2,
@@ -69,6 +87,66 @@ def write_mcp_config(root: Path, python: str = sys.executable) -> Path:
     return path
 
 
+class HookFehler(RuntimeError):
+    """Der Selbsttest der Kanal-Sperre ist fehlgeschlagen: die kushim-Sitzung startet nicht."""
+
+
+def _hook_entry(python: str, script: Path) -> dict[str, Any]:
+    return {"type": "command", "command": str(Path(python).absolute()).replace("\\", "/"),
+            "args": ["-I", str(Path(script).resolve()).replace("\\", "/")], "timeout": AGENT_HOOK_TIMEOUT_S}
+
+
+def hook_settings(python: str = sys.executable, script: Path = AGENT_HOOK, kanal: Path = KANAL_HOOK) -> dict[str, Any]:
+    """Nur Hooks: absoluter Pfad zu Python und zum Skript, `-I`, keine Shell (Exec-Form mit `args`). Keine `permissions`, kein
+    `allow`: die Datei kann nichts freigeben. Der Agenten-Hook gibt nie Text aus und endet immer mit 0; der Kanal-Hook
+    (`PreToolUse`, matcher KANAL_MATCHER) gibt nie stdout aus und endet mit 0 (Hauptfaden) oder 2 (gesperrt)."""
+    hooks: dict[str, Any] = {event: [{"matcher": AGENT_MATCHER, "hooks": [_hook_entry(python, script)]}]
+                             for event in AGENT_HOOK_EVENTS}
+    hooks["PreToolUse"].append({"matcher": KANAL_MATCHER, "hooks": [_hook_entry(python, kanal)]})
+    return {"hooks": hooks}
+
+
+def kanal_hook_selbsttest(python: str = sys.executable, script: Path = KANAL_HOOK,
+                          run: Callable[..., Any] = subprocess.run) -> None:
+    """Vor dem Start von Claude: den Kanal-Hook als echten Prozess zweimal aufrufen. Ohne `agent_id` muss er 0 mit leerem stdout
+    ergeben, mit `agent_id` 2 mit leerem stdout. Sonst HookFehler (fail-closed: die Sitzung startet nicht)."""
+    script = Path(script)
+    if not (Path(python).is_file() and script.is_file()):
+        raise HookFehler(f"Kanal-Sperre fehlt ({script.name} oder Python nicht gefunden)")
+    basis = {"session_id": "selbsttest", "hook_event_name": "PreToolUse", "tool_name": f"mcp__{SERVER_NAME}__sprich",
+             "tool_input": {"text": "Selbsttest"}, "tool_use_id": "selbsttest"}
+    proben = ((basis, 0), (dict(basis, agent_id="selbsttest-agent", agent_type="general-purpose"), 2))
+    for eingabe, erwartet in proben:
+        try:
+            r = run([str(Path(python).absolute()), "-I", str(script.resolve())], input=json.dumps(eingabe).encode("utf-8"),
+                    capture_output=True, timeout=KANAL_HOOK_TEST_TIMEOUT_S, check=False, shell=False, **hidden())
+        except (OSError, subprocess.SubprocessError) as e:
+            raise HookFehler(f"Kanal-Sperre ließ sich nicht starten ({type(e).__name__})") from None
+        code, out = getattr(r, "returncode", None), getattr(r, "stdout", None)
+        if code != erwartet or out not in (b"", ""):
+            fall = "Hauptfaden" if erwartet == 0 else "Unter-Agent"
+            raise HookFehler(f"Kanal-Sperre arbeitet nicht wie erwartet (Probe {fall}: Exit {code}, erwartet {erwartet})")
+
+
+def write_hook_settings(root: Path, python: str = sys.executable) -> Path:
+    """Schreibt `run/kushim-hooks.json` bei jedem Start komplett neu (atomar); nichts aus einer alten Datei wird übernommen."""
+    path = root / HOOK_SETTINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(hook_settings(python), indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def clear_agents(root: Path) -> None:
+    """Leert `run/agents.jsonl` (beim Start von kushim): Einträge einer früheren Sitzung gelten nie für diese."""
+    path = root / AGENTS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(b"")
+    os.replace(tmp, path)
+
+
 def read_session(root: Path) -> str | None:
     """Sitzungs-ID der zuletzt gestarteten kushim-Sitzung (nur eine echte UUID, sonst None)."""
     try:
@@ -94,14 +172,17 @@ def check_options(model: str, effort: str) -> tuple[str, str]:
     return model, effort
 
 
-def claude_argv(exe: Path, config: Path, session_id: str, model: str = "", effort: str = "") -> list[str]:
+def claude_argv(exe: Path, config: Path, session_id: str, model: str = "", effort: str = "",
+                settings: Path | None = None) -> list[str]:
     """`--allowedTools` gibt genau die drei kushim-Werkzeuge frei (Stimme, Anzeige und Vorschlag, ohne andere Wirkung). Ohne diese
     Freigabe wartet jedes `sprich` auf eine Rückfrage im Claude-Fenster, und der Nutzer hört nichts. Alles andere fragt weiter.
-    `model`/`effort` (geprüft, leer = Standard) wählen Modell und Aufwand der kushim-Sitzung."""
+    `model`/`effort` (geprüft, leer = Standard) wählen Modell und Aufwand der kushim-Sitzung. `settings`: die erzeugte
+    Hook-Datei (`--settings`, nur Hooks der Agenten-Übersicht); ohne sie fehlt das Flag."""
     model, effort = check_options(model, effort)
     options = (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+    extra = ["--settings", str(settings)] if settings is not None else []
     return [str(exe), "--session-id", session_id, "--name", SESSION_NAME, "--strict-mcp-config", "--mcp-config", str(config),
-            *options, "--allowedTools", ",".join(ALLOWED_TOOLS),
+            *extra, *options, "--allowedTools", ",".join(ALLOWED_TOOLS),
             "--dangerously-load-development-channels", f"server:{SERVER_NAME}"]
 
 
@@ -124,17 +205,27 @@ def claude_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subprocess.Popen,
-           model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT) -> Any:
+           model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
+           hook_test: Callable[[], None] | None = None) -> Any:
     """Startet Claude Code mit dem Channel im Ordner `folder` in einem eigenen Fenster (bewusst sichtbar: das ist die Oberfläche).
-    Gibt den Fensterprozess zurück; seine Sitzungs-ID steht danach in `run/claude-session.txt`."""
+    Gibt den Fensterprozess zurück; seine Sitzungs-ID steht danach in `run/claude-session.txt`.
+    `hook_test`: Selbsttest der Kanal-Sperre; mit dem echten Popen immer `kanal_hook_selbsttest` (nicht abschaltbar), Tests
+    mit einem Ersatz-Popen setzen ihn selbst. Wirft HookFehler, bevor irgendetwas gestartet wird."""
     argv_check = check_options(model, effort)                 # vor jeder Datei-Änderung: ungültige Werte starten nichts
+    if hook_test is None and popen is subprocess.Popen:
+        hook_test = kanal_hook_selbsttest
+    if hook_test is not None:
+        hook_test()                                           # fail-closed: ohne funktionierende Sperre kein Start
     config = write_mcp_config(root)
+    settings = write_hook_settings(root)                      # nur Hooks für die Agenten-Übersicht, bei jedem Start neu
+    clear_agents(root)                                        # Agenten der vorigen Sitzung nicht als diese zeigen
     (root / "run" / "channel.json").unlink(missing_ok=True)   # alte Angabe weg: der Channel dieser Sitzung trägt sich als erster ein
     (root / USAGE_FILE).unlink(missing_ok=True)               # Verbrauch der vorigen Sitzung nicht als diesen zeigen (E2b)
     sid = str(uuid.uuid4())
     (root / SESSION_FILE).write_text(sid, encoding="utf-8")
     flags = CREATE_NEW_CONSOLE if os.name == "nt" else 0
-    return popen(visible(claude_argv(exe, config, sid, *argv_check)), cwd=str(folder), env=claude_env(), creationflags=flags)
+    return popen(visible(claude_argv(exe, config, sid, *argv_check, settings=settings)), cwd=str(folder), env=claude_env(),
+                 creationflags=flags)
 
 
 def show(exe: Path, root: Path, popen: Callable[..., Any] = subprocess.Popen) -> Any:

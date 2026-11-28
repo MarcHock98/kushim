@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ApiClient, ApiReply } from "../lib/api";
 import { STATE_VIEW, type AvatarState } from "../lib/avatarState";
 import { windowCommand } from "../lib/windowCmd";
+import { AgentCount, type Agent } from "./Agents";
 import { AuftragCard, type Auftrag } from "./AuftragCard";
 import { Core3D } from "./Core3D";
 import { HaltedBanner, KillButton } from "./KillButton";
@@ -137,6 +138,7 @@ interface Props {
   auftragMore?: number;
   onAuftrag?: (auftrag: Auftrag, accept: boolean) => void;
   tts?: TtsState | null;                                   // Zustand der Sprachausgabe (nur bei laufendem Sprachdienst), sonst kein Chip
+  agents?: Agent[];                                        // Agenten aus agents.get: nur der Zähler „2 Agenten“, solange welche laufen
 }
 
 export function CompactBar(p: Props) {
@@ -187,6 +189,7 @@ export function CompactBar(p: Props) {
           {p.connected && !p.voiceActive && <p className="compact-muted">Kein Sprachdienst</p>}
           {freshView && <p className="compact-note" title={freshView.titel}>Neue Ansicht von Claude: {freshView.titel}. Zum Ansehen „Groß“.</p>}
           {werk && <p className="compact-note">Neuer Entwicklungsauftrag. Bitte ansehen und per Klick entscheiden.</p>}
+          {p.agents && <AgentCount agents={p.agents} />}
         </>}
         <p className="compact-toast" role="status" aria-live="polite">{p.toast}</p>
       </div>

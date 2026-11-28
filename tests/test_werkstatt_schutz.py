@@ -374,6 +374,32 @@ def test_annahme_freigabe_und_signalton_sind_gesperrt(status, pfad):
     assert ("GESCHUETZT", pfad.upper()) in _codes(f"{status}\t{pfad.upper()}")
 
 
+# --- Agenten-Übersicht: Hook, Kanal-Sperre, Leser, API und Tests (Sicherheitsprüfung Agenten-Übersicht, 2026-11-28) ------
+
+AGENTEN = [
+    "src/kushim/voice/agents.py", "src/kushim/api/agents_api.py", "tests/test_agenten.py",
+    "src/kushim/channel/agent_hook.py", "src/kushim/channel/kanal_hook.py", "src/kushim/channel/launch.py",
+]
+
+
+@pytest.mark.parametrize("status", ["A", "M", "D"])
+@pytest.mark.parametrize("pfad", AGENTEN)
+def test_agenten_uebersicht_ist_gesperrt(status, pfad):
+    assert ("GESCHUETZT", pfad) in _codes(f"{status}\t{pfad}")
+    assert ("GESCHUETZT", pfad.upper()) in _codes(f"{status}\t{pfad.upper()}")
+
+
+def test_agenten_dateien_stehen_in_der_schutzliste():
+    for pfad in ("src/kushim/voice/agents.py", "src/kushim/api/agents_api.py", "tests/test_agenten.py"):
+        assert pfad in schutz.GESCHUETZTE_DATEIEN, pfad
+    assert ("GESCHUETZT", "src/kushim/voice/agents.py") in _codes("R100\tsrc/kushim/voice/agents.py\tsrc/kushim/voice/frei.py")
+
+
+@pytest.mark.parametrize("pfad", ["src/kushim/voice/agents_neu.py", "src/kushim/api/agents_neu.py", "tests/test_agenten_neu.py"])
+def test_nachbarn_der_agenten_uebersicht_bleiben_frei(pfad):
+    assert not schutz.ist_geschuetzt(schutz._normiere(pfad)[0]), pfad
+
+
 def test_umbenennen_der_annahme_ist_gesperrt():
     assert ("GESCHUETZT", "src/kushim/stage/auftrag.py") in _codes("R100\tsrc/kushim/stage/auftrag.py\tsrc/kushim/stage/alt.py")
     assert ("GESCHUETZT", "ui/src/components/AuftragCard.tsx") in _codes(

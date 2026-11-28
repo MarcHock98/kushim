@@ -59,6 +59,7 @@ const ALLOWED = new Set([
   // was das Fenster ohnehin abfragt
   "safety.status", "voice.state", "approvals.get", "transcript.get", "safety.overview", "stage.get",
   "werkstatt.get",                                    // Vorschläge (entwickle), nur lesen
+  "agents.get",                                       // Agenten-Übersicht, nur lesen
   "voice.tuning.get",                                 // Kasten „Mikrofon“ in der Ansicht Sicherheit (nur lesen)
   // Setup-Vertrag
   "setup.status", "setup.checks", "audio.devices", "audio.get", "voice.level_result", "wake.get", ...WRITES,

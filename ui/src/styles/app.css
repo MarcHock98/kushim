@@ -140,6 +140,43 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 @keyframes you-line-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes you-line-fade-out { from { opacity: 1; } to { opacity: 0; } }
 
+/* Agenten (Agents.tsx): auf dem Startbild unter der Statuszeile je laufendem Agent eine Zeile (höchstens drei), in der Übersicht ein
+   Kasten, im kleinen Fenster nur der Zähler. Status immer Wort plus Symbol; das Symbol eines laufenden dreht sich langsam,
+   bei weniger Bewegung steht es still. */
+.agent-lines { display: grid; gap: var(--s-1); width: min(100%, 36rem); min-width: 0; }
+.agent-lines.is-empty { position: absolute; }
+.agent-lines-head { margin: 0; display: flex; align-items: baseline; gap: var(--s-2); }
+.agent-lines-count { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-muted); }
+.agent-lines-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-1); min-width: 0; }
+.agent-line { display: flex; align-items: center; gap: var(--s-2); min-width: 0; font-size: var(--fs-sm); color: var(--text); }
+.agent-line-icon { flex: none; display: inline-flex; color: var(--arc); }
+.agent-line.is-ended, .agent-line.is-ended .agent-line-icon { color: var(--text-muted); }
+.agent-line-task { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-line-meta { flex: none; white-space: nowrap; font-family: var(--font-mono);
+                   font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.agent-lines-more { margin: 0; font-size: var(--fs-xs); color: var(--text-muted); }
+.agent-spin { display: inline-flex; animation: agent-spin 2.4s linear infinite; }
+@keyframes agent-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .agent-spin { animation: none; } }
+.overview-agents { display: grid; gap: var(--s-3); align-content: start; }
+.overview-agents .hint { text-align: left; }
+.agent-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-2); }
+.agent-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--s-1) var(--s-3); padding: var(--s-2) 0; border-bottom: 1px solid var(--line); }
+.agent-list li:last-child { border-bottom: 0; }
+.agent-task { min-width: 0; overflow-wrap: anywhere; }
+.agent-meta { grid-column: 2; min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.agent-chip { display: inline-flex; align-items: center; gap: var(--s-1); padding: 2px var(--s-2); border: 1px solid var(--line-strong); border-radius: var(--r-pill);
+              font-size: var(--fs-xs); white-space: nowrap; color: var(--text-muted); }
+.agent-chip svg { flex-shrink: 0; }
+.agent-chip.is-running { color: var(--arc); border-color: var(--arc); }
+.agent-chip.is-done { color: var(--ok); border-color: var(--ok); }
+.agent-chip.is-error { color: var(--alarm); border-color: var(--alarm); }
+@media (max-width: 599px) {
+  .agent-list li { grid-template-columns: minmax(0, 1fr); }
+  .agent-list .agent-chip { justify-self: start; }
+  .agent-meta { grid-column: 1; }
+}
+
 /* Claude */
 .claude { width: 100%; display: grid; gap: var(--s-3); }
 .claude h2 { margin: 0; font-size: var(--fs-lg); }
@@ -657,6 +694,8 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 .compact-muted, .compact-text .compact-toast { color: var(--text-muted); }
 .compact-text .compact-note { color: var(--text); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .compact-text .compact-toast:empty { display: none; }
+.compact-text .compact-agents { display: flex; align-items: center; gap: var(--s-1); color: var(--arc); font-size: var(--fs-xs); }
+.compact-agents svg { flex-shrink: 0; }
 .compact .banner { margin: 0; padding: var(--s-2) var(--s-3); }
 .compact .banner .ghost { margin-left: 0; }
 .compact .banner span { display: none; }                               /* klein: nur „NOTAUS aktiv.“ und „Notaus aufheben“, sonst fehlt der Platz */
