@@ -442,14 +442,18 @@ def test_api_reports_running_agents_as_cancelled_after_notaus(kroot):
 def test_hook_settings_contain_only_hooks_for_the_agent_tool_and_the_channel_lock_with_absolute_paths():
     py = "C:/Python/python.exe"
     data = launch.hook_settings(py)
-    assert set(data) == {"hooks"}                                              # keine permissions, kein allow, nichts sonst
+    assert set(data) == {"hooks", "permissions", "disableClaudeAiConnectors"}  # kein allow, kein ask, nichts sonst
+    assert set(data["permissions"]) == {"deny"} and data["disableClaudeAiConnectors"] is True
     assert set(data["hooks"]) == {"PreToolUse", "PostToolUse", "PostToolUseFailure"}
     assert [g["matcher"] for g in data["hooks"]["PreToolUse"]] == ["Agent|Task", "mcp__nutzer__.*"]
     assert [g["matcher"] for g in data["hooks"]["PostToolUse"]] == ["Agent|Task"]
     assert [g["matcher"] for g in data["hooks"]["PostToolUseFailure"]] == ["Agent|Task"]
     for event, groups in data["hooks"].items():
         for g in groups:
-            assert set(g) == {"matcher", "hooks"}
+            if g["matcher"] == "mcp__nutzer__.*":                              # nur die Sperre blockiert bei Fehlern
+                assert set(g) == {"matcher", "hooks", "onFailure"} and g["onFailure"] == "block"
+            else:
+                assert set(g) == {"matcher", "hooks"}
             (h,) = g["hooks"]
             assert set(h) == {"type", "command", "args", "timeout"} and h["type"] == "command"
             assert h["command"] == py and Path(h["command"]).is_absolute()
@@ -461,9 +465,10 @@ def test_hook_settings_contain_only_hooks_for_the_agent_tool_and_the_channel_loc
                 assert h["timeout"] == launch.KANAL_HOOK_TIMEOUT_S == 30
             else:
                 assert h["timeout"] == launch.AGENT_HOOK_TIMEOUT_S == 5
-    text = json.dumps(data).lower()
+    text = json.dumps(data["hooks"]).lower()
     for wort in ("allow", "permission", "defaultmode", "bypass"):
         assert wort not in text, wort
+    assert all(r.split("(")[0] in launch.DENY_WERKZEUGE for r in data["permissions"]["deny"])
     assert launch.KANAL_MATCHER == f"mcp__{launch.SERVER_NAME}__.*"
     import re
     for name in launch.ALLOWED_TOOLS:                                            # die Sperre trifft jedes freigegebene Werkzeug
@@ -483,7 +488,8 @@ def test_launch_passes_the_generated_settings_file_and_keeps_the_other_flags(tmp
     settings = Path(argv[i + 1])
     assert settings == tmp_path / launch.HOOK_SETTINGS and argv.count("--settings") == 1
     data = json.loads(settings.read_text(encoding="utf-8"))
-    assert data == launch.hook_settings(sys.executable)                        # alte Datei komplett ersetzt
+    assert data == launch.hook_settings(sys.executable, root=tmp_path, folder=tmp_path / "proj")   # alte Datei ersetzt
+    assert "allow" not in data["permissions"]
     assert Path(data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]).is_absolute()
     assert (tmp_path / "run" / "agents.jsonl").read_bytes() == b""             # beim Start geleert
     rest = argv[:i] + argv[i + 2:]
@@ -504,7 +510,7 @@ def test_every_start_after_a_restart_writes_the_settings_file_anew(tmp_path, mon
     path.write_text("kaputt", encoding="utf-8")
     (tmp_path / "run" / "agents.jsonl").write_text(line("start", H(1)), encoding="utf-8")
     launch.launch(EXE, tmp_path, tmp_path, popen=lambda argv, **kw: None)
-    assert json.loads(path.read_text(encoding="utf-8")) == launch.hook_settings(sys.executable)
+    assert json.loads(path.read_text(encoding="utf-8")) == launch.hook_settings(sys.executable, root=tmp_path, folder=tmp_path)
     assert (tmp_path / "run" / "agents.jsonl").read_bytes() == b""
 
 
@@ -1089,7 +1095,14 @@ def test_launch_and_show_hand_claude_an_environment_without_claude_code_simple(t
 def _settings_orte(tmp_path):
     home, folder = tmp_path / "home", tmp_path / "proj"
     managed = (tmp_path / "pf" / "ClaudeCode" / "managed-settings.json", tmp_path / "pd" / "ClaudeCode" / "managed-settings.json")
-    return home, folder, managed
+    managed_dirs = (tmp_path / "pf" / "ClaudeCode" / "managed-settings.d",)
+    return home, folder, managed, managed_dirs
+
+
+def _quellen(tmp_path, registry=lambda hive, schluessel, wert: None):
+    home, folder, managed, managed_dirs = _settings_orte(tmp_path)
+    return launch.einstellungs_quellen(folder, home=home, env={}, managed=managed, managed_dirs=managed_dirs,
+                                       registry=registry)
 
 
 def _schreibe(pfad: Path, inhalt):
@@ -1102,32 +1115,52 @@ def _schreibe(pfad: Path, inhalt):
 
 
 def test_settings_files_are_user_project_local_and_managed(tmp_path):
-    home, folder, managed = _settings_orte(tmp_path)
-    assert launch.einstellungs_dateien(folder, home=home, env={}, managed=managed) == [
-        home / ".claude" / "settings.json", folder / ".claude" / "settings.json", folder / ".claude" / "settings.local.json",
-        *managed]
-    mit_cfg = launch.einstellungs_dateien(folder, home=home, env={"CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}, managed=managed)
-    assert mit_cfg[1] == tmp_path / "cfg" / "settings.json" and len(mit_cfg) == 6
-    standard = launch.einstellungs_dateien(folder, home=home, env={})
-    assert standard[-2:] == [Path("C:/Program Files/ClaudeCode/managed-settings.json"),
-                             Path("C:/ProgramData/ClaudeCode/managed-settings.json")]
+    home, folder, managed, managed_dirs = _settings_orte(tmp_path)
+    assert launch.einstellungs_dateien(folder, home=home, env={}) == [
+        home / ".claude" / "settings.json", folder / ".claude" / "settings.json", folder / ".claude" / "settings.local.json"]
+    mit_cfg = launch.einstellungs_dateien(folder, home=home, env={"CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")})
+    assert mit_cfg[1] == tmp_path / "cfg" / "settings.json" and len(mit_cfg) == 4
+    assert launch.verwaltete_dateien(managed, managed_dirs) == list(managed)      # Ordner fehlt: trägt nichts bei
+    assert launch.verwaltete_dateien()[:2] == [Path("C:/Program Files/ClaudeCode/managed-settings.json"),
+                                               Path("C:/ProgramData/ClaudeCode/managed-settings.json")]
+    assert Path("C:/Program Files/ClaudeCode/managed-settings.d") in launch.MANAGED_SETTINGS_DIRS
+    quellen = _quellen(tmp_path)
+    assert [q.name for q in quellen] == [*launch.einstellungs_dateien(folder, home=home, env={}), *managed]
+    assert [q.verwaltet for q in quellen] == [False, False, False, True, True]
+    assert launch.REGISTRY_ORTE == (("HKLM", r"SOFTWARE\Policies\ClaudeCode"), ("HKCU", r"SOFTWARE\Policies\ClaudeCode"))
+    assert launch.REGISTRY_WERT == "Settings"
 
 
 @pytest.mark.parametrize("schluessel", ["disableAllHooks", "allowManagedHooksOnly"])
-@pytest.mark.parametrize("stelle", [0, 1, 2, 3, 4], ids=["nutzer", "projekt", "projekt_lokal", "verwaltet_pf", "verwaltet_pd"])
-def test_each_settings_file_with_hooks_switched_off_stops_the_start(tmp_path, schluessel, stelle):
-    home, folder, managed = _settings_orte(tmp_path)
-    dateien = launch.einstellungs_dateien(folder, home=home, env={}, managed=managed)
+@pytest.mark.parametrize("stelle", [0, 1, 2, 3, 4, 5], ids=["nutzer", "projekt", "projekt_lokal", "verwaltet_pf",
+                                                         "verwaltet_pd", "verwaltet_d"])
+def test_settings_files_with_hooks_switched_off_stop_the_start_allow_managed_only_from_managed(tmp_path, schluessel, stelle):
+    home, folder, managed, managed_dirs = _settings_orte(tmp_path)
+    dateien = [*launch.einstellungs_dateien(folder, home=home, env={}), *managed, managed_dirs[0] / "50-firma.json"]
     for i, pfad in enumerate(dateien):
         if i != stelle:
             _schreibe(pfad, '{"model": "sonnet", "disableAllHooks": false}')
     ziel = _schreibe(dateien[stelle], json.dumps({"env": {"GEHEIM_WERT": "streng-geheim-123"}, schluessel: True}))
-    assert launch.hooks_abgeschaltet(dateien) == (ziel, schluessel)
+    quellen = _quellen(tmp_path)
+    verwaltet = stelle >= 3
+    if schluessel == "allowManagedHooksOnly" and not verwaltet:                   # wirkt nur aus verwalteten Quellen
+        assert launch.hooks_abgeschaltet(quellen) is None
+        launch.pruefe_hook_einstellungen(quellen)
+        return
+    assert launch.hooks_abgeschaltet(quellen) == (ziel, schluessel)
     with pytest.raises(launch.HookFehler) as e:
-        launch.pruefe_hook_einstellungen(dateien)
+        launch.pruefe_hook_einstellungen(quellen)
     text = str(e.value)
     assert schluessel in text and str(ziel) in text and "Kanal-Sperre" in text
     assert "GEHEIM" not in text and "streng-geheim" not in text and "sonnet" not in text       # kein Inhalt der Datei
+
+
+def test_allow_managed_hooks_only_in_a_plain_path_counts_as_not_managed(tmp_path):
+    pfad = _schreibe(tmp_path / "x.json", '{"allowManagedHooksOnly": true}')
+    assert launch.hooks_abgeschaltet([pfad]) is None
+    assert launch.hooks_abgeschaltet([launch.Quelle(pfad, True)]) == (pfad, "allowManagedHooksOnly")
+    _schreibe(pfad, '{"disableAllHooks": true}')
+    assert launch.hooks_abgeschaltet([pfad]) == (pfad, "disableAllHooks")
 
 
 @pytest.mark.parametrize("inhalt", [
@@ -1139,32 +1172,106 @@ def test_each_settings_file_with_hooks_switched_off_stops_the_start(tmp_path, sc
 ], ids=["kaputt", "leer", "liste", "text", "null", "zahl", "binaer", "liste_mit_schluessel", "false", "verschachtelt",
         "tiefer_verschachtelt", "andere_schreibweise"])
 def test_settings_check_ignores_broken_false_and_nested_keys(tmp_path, inhalt):
-    home, folder, managed = _settings_orte(tmp_path)
-    dateien = launch.einstellungs_dateien(folder, home=home, env={}, managed=managed)
-    for pfad in dateien:
+    home, folder, managed, managed_dirs = _settings_orte(tmp_path)
+    for pfad in [*launch.einstellungs_dateien(folder, home=home, env={}), *managed, managed_dirs[0] / "a.json"]:
         _schreibe(pfad, inhalt)
-    assert launch.hooks_abgeschaltet(dateien) is None
-    launch.pruefe_hook_einstellungen(dateien)                                    # kein Fehler
+    text = inhalt if isinstance(inhalt, str) else None
+    quellen = _quellen(tmp_path, registry=lambda hive, schluessel, wert: text)
+    assert len(quellen) == (8 if text is not None else 6) and all(q.verwaltet for q in quellen[3:])
+    assert launch.hooks_abgeschaltet(quellen) is None
+    launch.pruefe_hook_einstellungen(quellen)                                    # kein Fehler
 
 
 def test_settings_check_with_missing_files_or_a_folder_in_place_of_a_file_is_quiet(tmp_path):
-    home, folder, managed = _settings_orte(tmp_path)
-    dateien = launch.einstellungs_dateien(folder, home=home, env={}, managed=managed)
-    assert launch.hooks_abgeschaltet(dateien) is None                            # nichts davon existiert
-    dateien[0].mkdir(parents=True)                                               # Ordner statt Datei
-    assert launch.hooks_abgeschaltet(dateien) is None
-    _schreibe(dateien[2], '\ufeff{"disableAllHooks": true}')                     # mit BOM gilt es trotzdem
-    assert launch.hooks_abgeschaltet(dateien) == (dateien[2], "disableAllHooks")
+    quellen = _quellen(tmp_path)
+    assert launch.hooks_abgeschaltet(quellen) is None                            # nichts davon existiert
+    Path(quellen[0].name).mkdir(parents=True)                                    # Ordner statt Datei
+    assert launch.hooks_abgeschaltet(quellen) is None
+    _schreibe(Path(quellen[2].name), '\ufeff{"disableAllHooks": true}')          # mit BOM gilt es trotzdem
+    assert launch.hooks_abgeschaltet(quellen) == (quellen[2].name, "disableAllHooks")
+
+
+def test_managed_settings_d_reads_every_json_file_sorted_and_skips_broken_ones(tmp_path):
+    home, folder, managed, managed_dirs = _settings_orte(tmp_path)
+    d = managed_dirs[0]
+    _schreibe(d / "10-basis.json", '{"model": "sonnet"}')
+    _schreibe(d / "20-kaputt.json", "{kaputt")
+    _schreibe(d / "30-aus.JSON", '{"allowManagedHooksOnly": true}')
+    _schreibe(d / "40-auch.json", '{"disableAllHooks": true}')
+    _schreibe(d / "notiz.txt", '{"disableAllHooks": true}')                     # keine JSON-Datei: zählt nicht
+    (d / "unterordner.json").mkdir()                                             # Ordner mit .json: unlesbar, still
+    gefunden = launch.verwaltete_dateien(managed, managed_dirs)
+    assert gefunden[2:] == sorted([d / "10-basis.json", d / "20-kaputt.json", d / "30-aus.JSON", d / "40-auch.json",
+                                   d / "unterordner.json"])
+    assert launch.hooks_abgeschaltet(_quellen(tmp_path)) == (d / "30-aus.JSON", "allowManagedHooksOnly")
+    (d / "30-aus.JSON").unlink()
+    assert launch.hooks_abgeschaltet(_quellen(tmp_path)) == (d / "40-auch.json", "disableAllHooks")
+    (d / "40-auch.json").unlink()
+    assert launch.hooks_abgeschaltet(_quellen(tmp_path)) is None
+    datei = _schreibe(tmp_path / "datei-statt-ordner", "x")                      # kein Ordner: trägt nichts bei
+    assert launch.verwaltete_dateien((), (datei, tmp_path / "fehlt")) == []
+
+
+@pytest.mark.parametrize("schluessel", ["disableAllHooks", "allowManagedHooksOnly"])
+@pytest.mark.parametrize("hive", ["HKLM", "HKCU"])
+def test_registry_value_switching_hooks_off_stops_the_start_without_showing_content(tmp_path, schluessel, hive):
+    gefragt = []
+
+    def lesen(h, k, w):
+        gefragt.append((h, k, w))
+        return json.dumps({"env": {"GEHEIM": "streng-geheim-123"}, schluessel: True}) if h == hive else None
+    quellen = _quellen(tmp_path, registry=lesen)
+    assert gefragt == [("HKLM", r"SOFTWARE\Policies\ClaudeCode", "Settings"),
+                       ("HKCU", r"SOFTWARE\Policies\ClaudeCode", "Settings")]
+    name = f"{hive}\\SOFTWARE\\Policies\\ClaudeCode\\Settings"
+    assert quellen[-1].verwaltet and quellen[-1].name == name
+    assert launch.hooks_abgeschaltet(quellen) == (name, schluessel)
+    with pytest.raises(launch.HookFehler) as e:
+        launch.pruefe_hook_einstellungen(quellen)
+    assert name in str(e.value) and "GEHEIM" not in str(e.value) and "streng-geheim" not in str(e.value)
+
+
+@pytest.mark.parametrize("ergebnis", [None, "", "{kaputt", "[]", '{"disableAllHooks": false}', b'{"disableAllHooks": true}',
+                                      7, '{"hooks": {"disableAllHooks": true}}'],
+                         ids=["nicht_gesetzt", "leer", "kaputt", "liste", "false", "bytes", "zahl", "verschachtelt"])
+def test_registry_not_set_broken_or_of_another_type_counts_as_nothing_set(tmp_path, ergebnis):
+    quellen = _quellen(tmp_path, registry=lambda h, k, w: ergebnis)
+    assert launch.hooks_abgeschaltet(quellen) is None
+    launch.pruefe_hook_einstellungen(quellen)
+
+
+def test_registry_read_errors_count_as_nothing_set(tmp_path):
+    def kaputt(h, k, w):
+        raise OSError("Zugriff verweigert")
+    assert launch.registry_quellen(kaputt) == []
+    assert launch.hooks_abgeschaltet(_quellen(tmp_path, registry=kaputt)) is None
+
+    def nur_hkcu(h, k, w):
+        if h == "HKLM":
+            raise PermissionError("nein")
+        return '{"disableAllHooks": true}'
+    (q,) = launch.registry_quellen(nur_hkcu)                                     # ein Fehler verdeckt den anderen Ort nicht
+    assert q.name.startswith("HKCU\\") and q.verwaltet
+
+
+def test_real_registry_reader_is_read_only_and_quiet():
+    src = (ROOT / "src" / "kushim" / "channel" / "launch.py").read_text(encoding="utf-8")
+    body = src[src.index("def registry_lesen"):src.index("def registry_quellen")]
+    assert "KEY_READ" in body and "OpenKey" in body and "QueryValueEx" in body
+    for wort in ("SetValue", "CreateKey", "DeleteKey", "DeleteValue", "KEY_WRITE", "KEY_ALL_ACCESS", "subprocess", "reg.exe"):
+        assert wort not in body, wort
+    assert launch.registry_lesen("HKXX", "gibt\\es\\nicht", "Settings") is None   # unbekannter Ort: still None
+    assert launch.registry_lesen("HKCU", r"SOFTWARE\kushim-test-gibt-es-nicht-4711", "Settings") is None
 
 
 def test_real_popen_runs_the_settings_check_and_starts_nothing(tmp_path, monkeypatch):
     """Mit dem echten Popen läuft nach dem Selbsttest die Einstellungsprüfung (nicht abschaltbar)."""
-    home, folder, managed = _settings_orte(tmp_path)
-    dateien = launch.einstellungs_dateien(folder, home=home, env={}, managed=managed)
-    _schreibe(dateien[1], '{"disableAllHooks": true}')
+    home, folder, managed, managed_dirs = _settings_orte(tmp_path)
+    quellen = _quellen(tmp_path)
+    _schreibe(Path(quellen[1].name), '{"disableAllHooks": true}')
     gesehen = []
     monkeypatch.setattr(launch, "kanal_hook_selbsttest", lambda *a, **k: gesehen.append("selbsttest"))
-    monkeypatch.setattr(launch, "einstellungs_dateien", lambda f: gesehen.append(Path(f)) or dateien)
+    monkeypatch.setattr(launch, "einstellungs_quellen", lambda f: gesehen.append(Path(f)) or quellen)
 
     def nie(*a, **k):
         raise AssertionError("darf nicht erreicht werden")
@@ -1172,6 +1279,123 @@ def test_real_popen_runs_the_settings_check_and_starts_nothing(tmp_path, monkeyp
     with pytest.raises(launch.HookFehler, match="disableAllHooks"):
         launch.launch(EXE, folder, tmp_path)                                     # popen = subprocess.Popen (Standard)
     assert gesehen == ["selbsttest", folder] and not (tmp_path / "run" / "claude-session.txt").exists()
+
+
+# --- Zweite Härtung der Kanal-Sperre (Nachprüfung 2026-11-28) ---------------------------------------------------------
+
+def test_on_failure_block_sits_only_on_the_channel_matcher_entry():
+    data = launch.hook_settings("C:/Python/python.exe")
+    for event, groups in data["hooks"].items():
+        for g in groups:
+            if event == "PreToolUse" and g["matcher"] == launch.KANAL_MATCHER:
+                assert g == {"matcher": "mcp__nutzer__.*", "hooks": g["hooks"], "onFailure": "block"}
+                assert "onFailure" not in g["hooks"][0]                          # am Matcher-Eintrag, nicht am Hook
+            else:
+                assert g["matcher"] == launch.AGENT_MATCHER and "onFailure" not in g
+    assert sum(1 for gs in data["hooks"].values() for g in gs if "onFailure" in g) == 1
+
+
+def test_written_hook_file_has_exactly_hooks_deny_and_no_connectors(tmp_path):
+    folder = tmp_path / "Mein Projekt"
+    data = json.loads(launch.write_hook_settings(tmp_path, folder=folder).read_text(encoding="utf-8"))
+    assert data == launch.hook_settings(sys.executable, root=tmp_path, folder=folder)
+    assert list(data) == ["hooks", "permissions", "disableClaudeAiConnectors"]
+    assert data["permissions"] == {"deny": launch.deny_regeln(tmp_path, folder)} and data["disableClaudeAiConnectors"] is True
+    text = json.dumps(data)
+    for wort in ('"allow"', '"ask"', "defaultMode", "additionalDirectories", "bypass"):
+        assert wort not in text, wort
+    assert not list((tmp_path / "run").glob("*.tmp"))
+
+
+def _erwartete_formen(pfad: Path, muster: str):
+    p = str(pfad.resolve()).replace("\\", "/")
+    if len(p) > 1 and p[1] == ":":
+        return [f"//{p[0].upper()}:{p[2:]}/{muster}", f"//{p[0].lower()}{p[2:]}/{muster}"]
+    return ["//" + p.lstrip("/") + "/" + muster]
+
+
+def test_deny_rules_cover_run_and_project_settings_for_every_edit_tool(tmp_path):
+    root, folder = tmp_path / "kushim root", tmp_path / "Arbeits Ordner"
+    regeln = launch.deny_regeln(root, folder)
+    muster = _erwartete_formen(root / "run", "**") + _erwartete_formen(folder / ".claude", "settings*.json")
+    assert regeln == [f"{w}({m})" for w in ("Edit", "Write", "MultiEdit", "NotebookEdit") for m in muster]
+    assert len(regeln) == 4 * len(muster) and len(set(regeln)) == len(regeln)
+    for r in regeln:
+        inhalt = r[r.index("(") + 1:-1]
+        assert inhalt.startswith("//") and "\\" not in inhalt and r.endswith(")")
+    assert any(" " in r for r in regeln)                                         # Leerzeichen bleiben unverändert
+    ohne_ordner = launch.deny_regeln(root)
+    assert ohne_ordner == [f"{w}({m})" for w in launch.DENY_WERKZEUGE for m in _erwartete_formen(root / "run", "**")]
+    assert not any("settings" in r for r in ohne_ordner)
+    assert not any("channel" in r for r in regeln)                               # Kanal-Code: Standard aus
+
+
+def test_deny_rules_write_drive_letters_in_both_forms(monkeypatch):
+    monkeypatch.setattr(launch.Path, "resolve", lambda self, strict=False: self)
+    formen = launch._deny_formen(Path("C:/Program Files/kushim"), "run/**")
+    assert formen == ["//C:/Program Files/kushim/run/**", "//c/Program Files/kushim/run/**"]
+    assert launch._deny_formen(Path("d:/A B (x86)/x"), "**") == ["//D:/A B (x86)/x/**", "//d/A B (x86)/x/**"]
+    assert launch._deny_formen(Path("C:/"), "**") == ["//C:/**", "//c/**"]
+    assert launch._deny_formen(Path("/home/a b/k"), "**") == ["//home/a b/k/**"]
+
+
+def test_deny_rules_can_add_the_channel_code_but_default_is_off(tmp_path):
+    folder = tmp_path / "proj"
+    standard = launch.hook_settings("C:/Python/python.exe", root=tmp_path, folder=folder)["permissions"]["deny"]
+    mit = launch.hook_settings("C:/Python/python.exe", root=tmp_path, folder=folder, kanal_code=True)["permissions"]["deny"]
+    kanal_muster = _erwartete_formen(tmp_path / "src" / "kushim" / "channel", "**")
+    assert not any(m in r for r in standard for m in kanal_muster)
+    assert [r for r in mit if r not in standard] == [f"{w}({m})" for w in launch.DENY_WERKZEUGE for m in kanal_muster]
+    assert set(standard) < set(mit)
+    data = json.loads(launch.write_hook_settings(tmp_path, folder=folder).read_text(encoding="utf-8"))
+    assert data["permissions"]["deny"] == standard
+
+
+def test_launch_writes_deny_rules_for_its_root_and_folder(tmp_path):
+    folder = tmp_path / "Ordner mit Leerzeichen"
+    launch.launch(EXE, folder, tmp_path, popen=lambda argv, **kw: None, hook_test=lambda: None)
+    data = json.loads((tmp_path / launch.HOOK_SETTINGS).read_text(encoding="utf-8"))
+    assert data["permissions"]["deny"] == launch.deny_regeln(tmp_path, folder)
+    assert any("Ordner mit Leerzeichen/.claude/settings*.json" in r for r in data["permissions"]["deny"])
+    assert any(r.startswith("Edit(") and r.endswith("/run/**)") for r in data["permissions"]["deny"])
+
+
+@pytest.mark.parametrize("name", ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_PERSONAL_HOOKS_OFF",
+                                  "CLAUDE_CODE_RESTRICT_PERSONAL_CONFIG", "CLAUDE_CODE_RESTRICTED",
+                                  "CLAUDE_CODE_DISABLE_HOOK_FORWARDING"])
+def test_claude_env_drops_the_six_hook_switches_in_any_spelling(name):
+    from kushim.claude_cli.base import clean_env
+    base = {"PATH": "p", name: "1", name.lower(): "1", name.title(): "1", "CLAUDE_CODE_OAUTH_TOKEN": "keep",
+            "CLAUDE_CODE_SIMPLE_X": "bleibt", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "100"}
+    env = launch.claude_env(base)
+    assert not any(k.upper() == name for k in env)
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "keep" and env["CLAUDE_CODE_SIMPLE_X"] == "bleibt"   # nicht pauschal CLAUDE_CODE_*
+    zusatz = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF"}
+    assert set(env) - zusatz == {k for k in clean_env(base) if k.upper() != name}   # sonst fehlt nichts
+    assert clean_env(base)[name] == "1"                                          # clean_env bleibt unverändert
+    assert launch.ENV_OHNE == {"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_PERSONAL_HOOKS_OFF",
+                               "CLAUDE_CODE_RESTRICT_PERSONAL_CONFIG", "CLAUDE_CODE_RESTRICTED",
+                               "CLAUDE_CODE_DISABLE_HOOK_FORWARDING"}
+
+
+def test_launch_show_and_stop_hand_claude_an_environment_without_the_six(tmp_path, monkeypatch):
+    for name in launch.ENV_OHNE:
+        monkeypatch.setenv(name.lower() if name.endswith("D") else name, "1")
+    seen = []
+    launch.launch(EXE, tmp_path, tmp_path, popen=lambda argv, **kw: seen.append(kw["env"]), hook_test=lambda: None)
+    launch.show(EXE, tmp_path, popen=lambda argv, **kw: seen.append(kw["env"]))
+    launch.stop(EXE, tmp_path, run=lambda argv, **kw: seen.append(kw["env"]))
+    assert len(seen) == 3
+    for env in seen:
+        assert not ({k.upper() for k in env} & launch.ENV_OHNE)
+
+
+def test_selftest_still_passes_with_the_extended_settings_file(tmp_path):
+    launch.kanal_hook_selbsttest()                                               # echter Prozess, echter Hook
+    data = json.loads(launch.write_hook_settings(tmp_path, folder=tmp_path).read_text(encoding="utf-8"))
+    (kanal_eintrag,) = [g for g in data["hooks"]["PreToolUse"] if g["matcher"] == launch.KANAL_MATCHER]
+    (h,) = kanal_eintrag["hooks"]
+    assert Path(h["args"][1]) == KANAL.resolve() and kanal_eintrag["onFailure"] == "block"
 
 
 @pytest.mark.parametrize("data", [
