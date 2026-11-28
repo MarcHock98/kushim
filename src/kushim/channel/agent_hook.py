@@ -19,8 +19,11 @@ Ausgabe: genau eine JSON-Zeile, angehängt an `<kushim>/run/agents.jsonl` (der O
 
 Regeln: nur Standardbibliothek, importiert kein `kushim`-Paket (Start mit `-I`). Schreibt NIE etwas auf stdout oder stderr und
 endet IMMER mit 0: der Hook erteilt keine Freigabe, blockiert nichts und gibt Claude keinen Text. Hartes Zeitlimit
-(ZEITLIMIT_S, danach `os._exit(0)`), Sperre beim Anhängen höchstens SPERRE_S. Die Datei wird begrenzt (MAX_ZEILEN Zeilen bzw.
-MAX_BYTES Bytes; darüber wird nichts mehr angehängt) und beim Start von kushim geleert (`launch.launch`).
+(ZEITLIMIT_S, danach `os._exit(0)`), Sperre beim Anhängen höchstens SPERRE_S (auch wenn ein anderer Hook die Sperrdatei gerade
+löscht und Windows das Anlegen kurz mit PermissionError ablehnt, wird bis dahin weiter versucht). Die Datei wird begrenzt: ab
+MAX_ZEILEN Zeilen bzw. MAX_BYTES Bytes werden keine neuen "start"-Zeilen mehr angehängt, "ende"-Zeilen aber weiter bis zur
+harten Grenze (doppelt so hoch), damit kein schon angezeigter Agent für immer "läuft". Beim Start von kushim wird sie geleert
+(`launch.launch`).
 """
 from __future__ import annotations
 
@@ -45,6 +48,7 @@ MAX_AUFGABE = 80
 MAX_TYP = 40
 MAX_ZEILEN = 200
 MAX_BYTES = 64 * 1024
+HART = 2                                            # harte Grenze für "ende"-Zeilen: HART * MAX_ZEILEN bzw. HART * MAX_BYTES
 ZEITLIMIT_S = 2.0
 SPERRE_S = 0.5
 SPERRE_ALT_S = 5.0                                  # eine Sperre, die so alt ist, gilt als liegengeblieben
@@ -117,6 +121,8 @@ def _sperre(pfad: Path, bis: float) -> bool:
                     continue
             except OSError:
                 pass
+        except PermissionError:
+            pass                                    # Windows: die Sperrdatei wird gerade gelöscht; gleich noch einmal
         except OSError:
             return False
         if time.monotonic() >= bis:
@@ -136,10 +142,11 @@ def haenge_an(root: Path, eintrag: dict[str, Any]) -> bool:
     try:
         try:
             with open(ziel, "rb") as f:
-                alt = f.read(MAX_BYTES + 1)
+                alt = f.read(HART * MAX_BYTES + 1)
         except FileNotFoundError:
             alt = b""
-        if len(alt) + len(raw) > MAX_BYTES or alt.count(b"\n") >= MAX_ZEILEN:
+        faktor = HART if eintrag.get("ereignis") == "ende" else 1     # "ende" darf über die weiche Grenze hinaus
+        if len(alt) + len(raw) > MAX_BYTES * faktor or alt.count(b"\n") >= MAX_ZEILEN * faktor:
             return False
         with open(ziel, "ab") as f:
             f.write(raw)
