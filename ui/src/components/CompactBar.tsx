@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ApiClient, ApiReply } from "../lib/api";
-import { STATE_VIEW, type AvatarState } from "../lib/avatarState";
+import { STATE_VIEW, stateLabel, type AvatarState } from "../lib/avatarState";
+import { useRufname } from "../lib/rufname";
 import { windowCommand } from "../lib/windowCmd";
 import { AgentCount, type Agent } from "./Agents";
 import { AuftragCard, type Auftrag } from "./AuftragCard";
@@ -143,6 +144,8 @@ interface Props {
 
 export function CompactBar(p: Props) {
   const stateView = STATE_VIEW[p.state];
+  const rn = useRufname();                                // Rufname: Ruhetext, Leertext und Zeile der Antwort (reiner Text)
+  const word = stateLabel(p.state, rn.shownHint);
   const asking = p.request !== null;
   const werk = !asking && p.auftrag != null && p.auftrag.status === "offen" && p.onAuftrag !== undefined;
   const growing = asking || werk;                         // Freigabe oder Entwicklungsauftrag: das Fenster wächst
@@ -163,19 +166,19 @@ export function CompactBar(p: Props) {
 
   // Letzter Befehl mit Statuswort (voller Text, Auslassung per CSS), sofort auch ohne Antwort (pending). Kein Aufklappen.
   const heard = p.last ? youText(p.last) : "";
-  const word = p.last ? STATUS_WORD[p.last.status] : "";
+  const status = p.last ? STATUS_WORD[p.last.status] : "";
   const replyFull = p.last ? p.last.reply || NOTE[p.last.outcome] || "" : "";
   const reply = replyFull.split("\n")[0];
-  const you = heard ? `Du: ${heard} · ${word}`
+  const you = heard ? `Du: ${heard} · ${status}`
     : !p.connected ? "Kein Dienst. „Groß“ zeigt den Grund."
-    : p.voiceActive ? "Noch nichts gesagt. Sag „hey kushim“." : "";
-  const youTitle = heard && p.last ? `Erkannt ${clockText(p.last.ts)}, ${word}` : you;
+    : p.voiceActive ? `Noch nichts gesagt. Sag „${rn.shownHint}“.` : "";
+  const youTitle = heard && p.last ? `Erkannt ${clockText(p.last.ts)}, ${status}` : you;
 
   return (
     <section className="compact" aria-label="Kleines Fenster" data-state={p.state} data-mode={growing ? "freigabe" : "klein"}>
       <div className="compact-core">
         {!growing && <Core3D state={p.state} size={COMPACT_CORE} level={p.level} />}
-        <p className="compact-word" aria-live={stateView.live}>{stateView.label}</p>
+        <p className="compact-word" aria-live={stateView.live}>{word}</p>
         {p.tts && <VoiceChip tts={p.tts} compact />}
       </div>
       <div className="compact-actions">
@@ -185,7 +188,7 @@ export function CompactBar(p: Props) {
       <div className="compact-text">
         {p.state === "halted" ? <HaltedBanner onResume={p.onResume} /> : <>
           {you && <p className="compact-you" title={youTitle}>{you}</p>}
-          {reply && <p className={p.last?.outcome === "rejected_speaker" ? "compact-reply alarm" : "compact-reply"} title={replyFull}>kushim: {reply}</p>}
+          {reply && <p className={p.last?.outcome === "rejected_speaker" ? "compact-reply alarm" : "compact-reply"} title={replyFull}>{`${rn.shown}: ${reply}`}</p>}
           {p.connected && !p.voiceActive && <p className="compact-muted">Kein Sprachdienst</p>}
           {freshView && <p className="compact-note" title={freshView.titel}>Neue Ansicht von Claude: {freshView.titel}. Zum Ansehen „Groß“.</p>}
           {werk && <p className="compact-note">Neuer Entwicklungsauftrag. Bitte ansehen und per Klick entscheiden.</p>}

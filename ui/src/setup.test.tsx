@@ -61,6 +61,7 @@ const ALLOWED = new Set([
   "werkstatt.get",                                    // Vorschläge (entwickle), nur lesen
   "agents.get",                                       // Agenten-Übersicht, nur lesen
   "voice.tuning.get",                                 // Kasten „Mikrofon“ in der Ansicht Sicherheit (nur lesen)
+  "name.get",                                         // Rufname beim Verbinden (nur lesen)
   // Setup-Vertrag
   "setup.status", "setup.checks", "audio.devices", "audio.get", "voice.level_result", "wake.get", ...WRITES,
   "claude.folder_list", "claude.folder_propose", "claude.folder_confirm", "claude.folder_deny", "claude.folder_remove",
@@ -79,7 +80,7 @@ function tokenLike(): string[] {
 }
 
 async function walk() {
-  const titles = ["Systemcheck", "Claude", "Mikrofon", "Wake Words", "Arbeitsordner", "Sicherheit"];
+  const titles = ["Systemcheck", "Claude", "Mikrofon", "Name und Wake Words", "Arbeitsordner", "Sicherheit"];
   for (let i = 1; i < titles.length; i++) {
     await click(wiz().getByRole("button", { name: "Weiter" }));
     await screen.findByRole("heading", { name: `${i + 1}. ${titles[i]}` });
@@ -149,7 +150,7 @@ describe("Setup-Assistent: Erststart und Rahmen", () => {
 
   it("nach dem Schließen zeigt das Fenster für übersprungene Schritte eine ruhige Zeile mit dem Weg zum Nachholen", async () => {
     await start();
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await click(wiz().getByRole("button", { name: "Überspringen" }));
     await screen.findByRole("heading", { name: "5. Arbeitsordner" });
     await click(wiz().getByRole("button", { name: "Schließen" }));
@@ -159,7 +160,7 @@ describe("Setup-Assistent: Erststart und Rahmen", () => {
 
   it("kleines Fenster (.app.is-compact): bleibt mit Schritt und Entwurf stehen, die Abfragen ruhen und laufen danach weiter", async () => {
     const h = await host(voiceOn);
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await screen.findByText("hey kushim");
     fireEvent.change(screen.getByLabelText("Neues Wake Word"), { target: { value: "computer" } });
     await click(wiz().getByRole("button", { name: "Hinzufügen" }));
@@ -169,7 +170,7 @@ describe("Setup-Assistent: Erststart und Rahmen", () => {
     const n = sent(h, "voice.state").length;
     await new Promise((r) => setTimeout(r, 700));
     expect(sent(h, "voice.state").length).toBe(n);                                   // ruht
-    expect(screen.getByRole("heading", { name: "4. Wake Words" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "4. Name und Wake Words" })).toBeInTheDocument();
     expect(screen.getByText("computer")).toBeInTheDocument();                       // Entwurf bleibt
     await act(async () => { document.querySelector(".app")!.classList.remove("is-compact"); });
     await waitFor(() => expect(sent(h, "voice.state").length).toBeGreaterThan(n));
@@ -335,7 +336,7 @@ describe("Setup-Assistent: Grenzfälle", () => {
 
   it("Wake Words: genau 40 Zeichen geht, 2 sind zu kurz, Umlaute gehen, ein ausgeschaltetes Wort lässt sich entfernen", async () => {
     await host();
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await screen.findByText("hey kushim");
     const add = async (v: string) => {
       fireEvent.change(screen.getByLabelText("Neues Wake Word"), { target: { value: v } });
@@ -358,14 +359,14 @@ describe("Setup-Assistent: Grenzfälle", () => {
 
   it("Wake-Word-Test ohne wake_count: Satz, Test aus", async () => {
     await host((m) => { voiceOn(m); m.noWakeCount = true; });
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     expect(await screen.findByText("Der Sprachdienst meldet keine erkannten Wörter. Starte kushim neu, dann geht der Test.")).toBeInTheDocument();
     expect(wiz().getByRole("button", { name: "Wake Word testen" })).toBeDisabled();
   });
 
   it("Wake-Word-Test: ein Zähler, der schon vor dem Start gestiegen ist, zählt nicht", async () => {
     const h = await host(voiceOn);
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await waitFor(() => expect(wiz().getByRole("button", { name: "Wake Word testen" })).toBeEnabled());
     h.current!.wake("kushim");                                                       // direkt vor dem Klick, vor der nächsten Abfrage
     await click(wiz().getByRole("button", { name: "Wake Word testen" }));
@@ -391,7 +392,7 @@ describe("Setup-Assistent: Grenzfälle", () => {
   it("langes Wake Word ohne Leerzeichen bleibt unverändert und wird so gespeichert (Audit 2026-11-23)", async () => {
     const long = "einszweidreivierfuenfsechssieben";                                // 32 Buchstaben, vom Backend erlaubt
     const h = await host((m) => { m.words = [{ phrase: "hey kushim", enabled: true }, { phrase: long, enabled: true }]; });
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await waitFor(() => expect(screen.getByText(long)).toBeInTheDocument());
     expect(screen.queryByText(/verborgen/)).toBeNull();
     const sw = within(screen.getByText("hey kushim").closest("li")!).getByRole("switch");
@@ -409,7 +410,7 @@ describe("Setup-Assistent: Grenzfälle", () => {
     const n = sent(h, "voice.state").length;
     await new Promise((r) => setTimeout(r, 600));
     expect(sent(h, "voice.state").length).toBe(n);
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await waitFor(() => expect(sent(h, "voice.state").length).toBeGreaterThan(n));
     await click(wiz().getByRole("button", { name: "Schließen" }));
     await new Promise((r) => setTimeout(r, 300));
@@ -493,7 +494,7 @@ describe("Setup-Assistent: Schritte lesen und schreiben", () => {
     expect(wiz().getByRole("button", { name: "Pegeltest starten" })).toBeDisabled();
     expect(screen.getByText("kein Signal")).toBeInTheDocument();
     await waitFor(() => within(screen.getByLabelText("Mikrofon")).getByRole("option", { name: "Mikrofon (USB Audio Device)" }));
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     expect(await screen.findByText("Starte kushim mit Sprache, dann geht der Test.")).toBeInTheDocument();
     expect(wiz().getByRole("button", { name: "Wake Word testen" })).toBeDisabled();
     expect(sent(s, "voice.level_test")).toEqual([]);
@@ -512,7 +513,7 @@ describe("Setup-Assistent: Schritte lesen und schreiben", () => {
 
   it("Wake Words: Schalter, Prüfung beim Hinzufügen (leer, zu lang, doppelt, 13.), letztes aktives bleibt an, Speichern mit confirm", async () => {
     const s = await start();
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await screen.findByText("hey kushim");
     expect(sent(s, "wake.get").length).toBe(1);
     const input = screen.getByLabelText("Neues Wake Word");
@@ -555,7 +556,7 @@ describe("Setup-Assistent: Schritte lesen und schreiben", () => {
 
   it("Wake-Word-Test: erkannt, sobald der Zähler steigt", async () => {
     const s = await start(voiceOn);
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await waitFor(() => expect(wiz().getByRole("button", { name: "Wake Word testen" })).toBeEnabled());
     await click(wiz().getByRole("button", { name: "Wake Word testen" }));
     expect(await screen.findByText("Sag jetzt ein Wake Word … 10")).toBeInTheDocument();
@@ -567,7 +568,7 @@ describe("Setup-Assistent: Schritte lesen und schreiben", () => {
   it("Wake-Word-Test: nichts erkannt in 10 s", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await start(voiceOn);
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await waitFor(() => expect(wiz().getByRole("button", { name: "Wake Word testen" })).toBeEnabled());
     await click(wiz().getByRole("button", { name: "Wake Word testen" }));
     await screen.findByText("Sag jetzt ein Wake Word … 10");
@@ -610,7 +611,7 @@ describe("Setup-Assistent: Sicherheit", () => {
     expect(wiz().getByRole("button", { name: "Auswahl speichern" })).toBeDisabled();
     expect(wiz().getByRole("button", { name: "Pegeltest starten" })).toBeDisabled();
     expect(wiz().getByRole("button", { name: "Mikrofon passt" })).toBeDisabled();
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     await screen.findByText("hey kushim");
     expect(wiz().getByRole("button", { name: "Wake Words speichern" })).toBeDisabled();
     expect(wiz().getByRole("button", { name: "Wörter passen" })).toBeDisabled();
@@ -662,7 +663,7 @@ describe("Setup-Assistent: Sicherheit", () => {
     await goto("Mikrofon", 3);
     expect(await screen.findByRole("option", { name: evil })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "<img src=x onerror=alert(1)>" })).toBeInTheDocument();
-    await goto("Wake Words", 4);
+    await goto("Name und Wake Words", 4);
     expect(await screen.findByText("<script>x</script>")).toBeInTheDocument();
     expect(document.querySelectorAll("script, img[src='x']")).toHaveLength(0);
     const html = document.body.innerHTML;

@@ -12,8 +12,11 @@ export interface StateView {
   live: "polite" | "assertive";
 }
 
+/** Ruhetext mit dem Wake Word des Rufnamens (Standard „hey kushim“). */
+export const idleLabel = (hint: string) => `Bereit. Sag „${hint}“.`;
+
 export const STATE_VIEW: Record<AvatarState, StateView> = {
-  idle: { label: "Bereit. Sag „hey kushim“.", live: "polite" },
+  idle: { label: idleLabel("hey kushim"), live: "polite" },
   listening: { label: "Ich höre zu …", live: "polite" },
   thinking: { label: "Ich denke nach …", live: "polite" },
   speaking: { label: "Ich spreche.", live: "polite" },
@@ -22,6 +25,11 @@ export const STATE_VIEW: Record<AvatarState, StateView> = {
   halted: { label: "NOTAUS aktiv. Zum Fortfahren aufheben.", live: "assertive" },
   offline: { label: "Backend nicht erreicht.", live: "assertive" },
 };
+
+/** Textzeile eines Zustands; im Ruhezustand mit dem Wake Word des Rufnamens. Alle anderen Zeilen bleiben gleich. */
+export function stateLabel(state: AvatarState, hint: string): string {
+  return state === "idle" ? idleLabel(hint) : STATE_VIEW[state].label;
+}
 
 export interface Inputs {
   connected: boolean;

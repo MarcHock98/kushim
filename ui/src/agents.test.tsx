@@ -17,7 +17,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const TOKEN = "t".repeat(43);
 const POLLS = new Set(["safety.status", "voice.state", "approvals.get", "transcript.get", "safety.overview", "stage.get", "usage.get",
-  "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks", "werkstatt.get", "agents.get"]);
+  "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks", "werkstatt.get", "agents.get",
+  "name.get"]);                                          // Rufname beim Verbinden (nur lesen)
 
 const setHidden = (on: boolean) => Object.defineProperty(document, "hidden", { configurable: true, get: () => on });
 
