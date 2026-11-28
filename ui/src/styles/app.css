@@ -32,7 +32,7 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 /* Stimm-Chip (Kopfzeile und kleines Fenster): Zustand der Sprachausgabe als Wort plus Symbol, nie nur Farbe. „Bereit“ tritt
    zurück (ohne Rahmen, gedämpft), „lädt“ in Cyan (Information), „CPU“ und „nur Text“ in Bernstein (Warnung). Unter 600 px nur das
    kurze Wort (das lange bleibt für Screenreader und im title). */
-.voice-chip { position: relative; flex-shrink: 0; display: inline-flex; align-items: center; gap: var(--s-1); max-width: 100%; padding: 2px var(--s-2);
+.voice-chip, .miro-chip { position: relative; flex-shrink: 0; display: inline-flex; align-items: center; gap: var(--s-1); max-width: 100%; padding: 2px var(--s-2);
   border: 1px solid var(--line-strong); border-radius: var(--r-pill); font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1.3;
   white-space: nowrap; overflow: hidden; color: var(--text-muted); }
 .voice-chip svg { flex-shrink: 0; }
@@ -41,7 +41,11 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 .voice-chip.is-cpu, .voice-chip.is-text { color: var(--warn); border-color: var(--warn); }
 .voice-chip.is-compact { padding: 2px var(--s-1); }
 .voice-short { display: none; }
+/* Plakette „Miro an“ (neben dem Namen, nur bei an): ruhig, Wort in Cyan (Information), kein Bedienelement. Unter 600 px, wo
+   auch der Name fehlt, ausgeblendet, damit NOTAUS nie verdrängt wird; der Zustand steht dann unter Sicherheit. */
+.miro-chip { color: var(--arc); }
 @media (max-width: 599px) {
+  .miro-chip { display: none; }
   .voice-long { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .voice-short { display: inline; }
 }
@@ -202,6 +206,7 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 .sec-row { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-4); padding: var(--s-3) 0; border-bottom: 1px solid var(--line); }
 .sec-row:last-child { border-bottom: 0; }
 .sec-val { text-align: right; font-family: var(--font-mono); font-size: var(--fs-sm); }
+.sec-note { display: block; margin-top: var(--s-1); font-family: var(--font-ui); font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere; }
 .sec-icon { display: inline-flex; vertical-align: middle; margin-right: var(--s-1); }
 .tone-ok .sec-icon { color: var(--ok); } .tone-warn .sec-icon { color: var(--warn); } .tone-alarm .sec-icon { color: var(--alarm); }
 .sec-h { margin: 0; font-size: var(--fs-lg); }

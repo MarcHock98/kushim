@@ -66,7 +66,14 @@ export class MockSocket implements Socket {
   overview: Record<string, unknown> = {
     kill: false, tools_active: [], vault: { where: "local", exists: true, open: true },
     backup: { configured: true, age_days: 2 }, money_limit_eur: 0, audit: [],
+    miro: { aktiv: false, hinweis: "" },               // Standard aus; ?mock&miro an, ?mock&miro=ungueltig mit Hinweis
   };
+  private miroFromUrl(query: URLSearchParams): void {
+    if (!query.has("miro")) return;
+    this.overview.miro = query.get("miro") === "ungueltig"
+      ? { aktiv: false, hinweis: "Miro-Schalter ungültig (nur true oder false), Miro bleibt aus" }   // wie kushim.miro.MIRO_INVALID
+      : { aktiv: true, hinweis: "" };
+  }
   facts: { id: number; text: string; kind: string; source: string; created: number }[] = [];
   deleted: number[] = [];
   system: Record<string, unknown> | null = {          // Beispielwerte; null = Dienst kennt system.stats nicht
@@ -148,6 +155,7 @@ export class MockSocket implements Socket {
     this.ttsFromUrl();                                  // Stimm-Chip: ?mock&tts=loading|cpu|failed (mit Beispiel „nicht gesprochen“)
     this.agentsFromUrl();                               // Agenten: ?mock&agenten=laeuft|fehler|viele|alt
     this.nameFromUrl();                                 // Rufname: ?mock&name=Nova (Dienst läuft damit), ?mock&name=Nova&alt (noch mit kushim)
+    this.miroFromUrl(query);                            // Miro: ?mock&miro (an), ?mock&miro=ungueltig (aus mit Hinweis)
     queueMicrotask(() => (this.fail ? this.onerror?.() : this.onopen?.()));
   }
 
