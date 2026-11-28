@@ -13,12 +13,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import rufname
 from ..net import loopback
 from ..safety import imitation
 from ..stage import auftrag as stage_auftrag
 from ..stage import schema as stage_schema
 from ..stage.store import ViewStore
-from .server import MAX_AUFTRAEGE, MAX_PERMS, MAX_QUEUE, MAX_SPOKEN, MAX_VIEWS, MAX_WAIT, clean_text
+from .server import MAX_AUFTRAEGE, MAX_PERMS, MAX_QUEUE, MAX_SPOKEN, MAX_VIEWS, MAX_WAIT, clean_text, guard_named, safe_name
 
 INFO = Path("run") / "channel.json"
 MAX_INFO_BYTES = 4096
@@ -73,8 +74,9 @@ def read_info(root: Path) -> ChannelInfo | None:
 class Bridge:
     """`send(text)` gibt "ok", "not_running", "kill" oder "error" zurück; `fetch(wait)` die vorzulesenden Texte."""
 
-    def __init__(self, root: Path, request: Callable[..., Any] = loopback.request_json):
+    def __init__(self, root: Path, request: Callable[..., Any] = loopback.request_json, name: str = rufname.DEFAULT):
         self.root, self.request = root, request
+        self.name = safe_name(name)             # Rufname (erneut geprüft) für den Imitationsschutz; Standard kushim
         self.permissions: deque[Permission] = deque(maxlen=MAX_PERMS)    # abgeholte, noch nicht beantwortete Freigabe-Anfragen
         self._perm_lock = threading.Lock()      # Sprach-Thread hängt an, API-Threads lesen und entfernen
         self.stage = ViewStore()                # Ansichten von Claude (zeige) für die Oberfläche (stage.get)
@@ -165,7 +167,7 @@ class Bridge:
         self.last_final = final is not False      # ältere Channel ohne das Feld: alles gilt als Ergebnis
         guarded = []
         for t in (t for t in clean if t):        # zweite Sicherung (der Channel ersetzt schon): keine nachgeahmten Systemansagen
-            t, replaced = imitation.guard(t)
+            t, replaced = guard_named(t, self.name)
             self.imitations += replaced
             guarded.append(t)
         return "ok", guarded

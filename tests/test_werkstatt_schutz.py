@@ -531,3 +531,26 @@ def test_schutz_braucht_nichts_ausserhalb_von_werkstatt():
     assert schutz.hidden() == ({"creationflags": 0x08000000} if os.name == "nt" else {})
     from kushim import procflags
     assert schutz.hidden() == procflags.hidden()
+
+
+# --- Einstellbarer Rufname: Prüfung, API und Tests des Kanal-Teils (2026-11-28) ------------------------------------------
+
+RUFNAME = ["src/kushim/rufname.py", "tests/test_rufname.py", "src/kushim/api/name_api.py", "tests/test_channel_rufname.py"]
+
+
+@pytest.mark.parametrize("status", ["A", "M", "D"])
+@pytest.mark.parametrize("pfad", RUFNAME)
+def test_rufname_dateien_sind_gesperrt(status, pfad):
+    assert pfad in schutz.GESCHUETZTE_DATEIEN, pfad
+    assert ("GESCHUETZT", pfad) in _codes(f"{status}\t{pfad}")
+    assert ("GESCHUETZT", pfad.upper()) in _codes(f"{status}\t{pfad.upper()}")
+
+
+def test_umbenennen_des_rufnamens_ist_gesperrt():
+    assert ("GESCHUETZT", "src/kushim/rufname.py") in _codes("R100\tsrc/kushim/rufname.py\tsrc/kushim/frei.py")
+    assert ("GESCHUETZT", "src/kushim/api/name_api.py") in _codes("R090\tsrc/kushim/api/frei.py\tsrc/kushim/api/name_api.py")
+
+
+@pytest.mark.parametrize("pfad", ["src/kushim/rufname_neu.py", "src/kushim/api/name_neu.py", "tests/test_rufname_neu.py"])
+def test_nachbarn_des_rufnamens_bleiben_frei(pfad):
+    assert not schutz.ist_geschuetzt(schutz._normiere(pfad)[0]), pfad
