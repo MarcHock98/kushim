@@ -33,6 +33,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import rufname
 from ..claude_cli.base import clean_env
 from ..procflags import hidden
 
@@ -76,18 +77,30 @@ NOTICES: "deque[str]" = deque(maxlen=5)
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
-def mcp_config(python: str = sys.executable) -> dict[str, Any]:
-    """Genau ein Server: der Sprachkanal unter SERVER_NAME (kein alter Name daneben)."""
-    return {"mcpServers": {SERVER_NAME: {"command": python, "args": ["-m", "kushim.channel"]}}}
+def _checked_name(name: Any) -> str:
+    """Rufname nach erneuter Prüfung mit `rufname.check`; ungültig oder Fehler beim Prüfen: `kushim`."""
+    try:
+        checked = rufname.check(name)
+    except Exception:
+        return rufname.DEFAULT
+    return rufname.DEFAULT if checked.lower() == rufname.DEFAULT else checked
 
 
-def write_mcp_config(root: Path, python: str = sys.executable) -> Path:
+def mcp_config(python: str = sys.executable, name: str = rufname.DEFAULT) -> dict[str, Any]:
+    """Genau ein Server: der Sprachkanal unter SERVER_NAME (kein alter Name daneben). Mit eigenem (geprüftem) Rufnamen
+    kommt `--rufname <Name>` dazu; mit `kushim` oder einem ungültigen Namen genau der Eintrag ohne Rufnamen."""
+    n = _checked_name(name)
+    args = ["-m", "kushim.channel"] + ([] if n == rufname.DEFAULT else ["--rufname", n])
+    return {"mcpServers": {SERVER_NAME: {"command": python, "args": args}}}
+
+
+def write_mcp_config(root: Path, python: str = sys.executable, name: str = rufname.DEFAULT) -> Path:
     """Schreibt `run/kushim-mcp.json` bei jedem Start komplett neu (atomar). Was vorher darin stand, etwa der alte
     Servername "kushim" von vor 2026-11-28, wird nie gelesen oder übernommen, sondern ersetzt."""
     path = root / CONFIG
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(mcp_config(python), indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(mcp_config(python, _checked_name(name)), indent=2), encoding="utf-8")
     os.replace(tmp, path)
     return path
 
@@ -260,7 +273,7 @@ def claude_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subprocess.Popen,
            model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-           hook_test: Callable[[], None] | None = None) -> Any:
+           hook_test: Callable[[], None] | None = None, name: str = rufname.DEFAULT) -> Any:
     """Startet Claude Code mit dem Channel im Ordner `folder` in einem eigenen Fenster (bewusst sichtbar: das ist die Oberfläche).
     Gibt den Fensterprozess zurück; seine Sitzungs-ID steht danach in `run/claude-session.txt`.
     `hook_test`: Selbsttest der Kanal-Sperre; mit dem echten Popen immer `kanal_hook_selbsttest` und danach
@@ -273,7 +286,7 @@ def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subp
             pruefe_hook_einstellungen(einstellungs_dateien(folder))
     if hook_test is not None:
         hook_test()                                           # fail-closed: ohne funktionierende Sperre kein Start
-    config = write_mcp_config(root)
+    config = write_mcp_config(root, name=_checked_name(name))   # Rufname nur als geprüftes Argument des Kanal-Servers
     settings = write_hook_settings(root)                      # nur Hooks für die Agenten-Übersicht, bei jedem Start neu
     clear_agents(root)                                        # Agenten der vorigen Sitzung nicht als diese zeigen
     (root / "run" / "channel.json").unlink(missing_ok=True)   # alte Angabe weg: der Channel dieser Sitzung trägt sich als erster ein

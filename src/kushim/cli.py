@@ -172,6 +172,17 @@ def _start(args, cfg: Config, root) -> int:
     return rc
 
 
+def _rufname_of(cfg) -> str:
+    """Wirksamer Rufname aus der geladenen Konfiguration (Feld `assistent_name`, leer heißt Standard), erneut geprüft;
+    fehlt das Feld oder ist der Wert ungültig: `kushim`."""
+    from . import rufname
+    raw = getattr(cfg, "assistent_name", "") or rufname.DEFAULT
+    try:
+        return rufname.check(raw)
+    except Exception:
+        return rufname.DEFAULT
+
+
 def _start_run(args, cfg: Config, root) -> int:
     """`kushim start [ordner]`: Claude Code mit dem kushim-Channel im freigegebenen Ordner (eigenes Fenster), dann `kushim talk`."""
     from .channel import launch
@@ -233,7 +244,7 @@ def _start_run(args, cfg: Config, root) -> int:
     restart_asked = threading.Event()
     (root / launch.RESTART_FILE).unlink(missing_ok=True)   # alte Marke gilt nicht für diesen Start
     try:
-        window = launch.launch(exe, folder, root, model=model, effort=effort)
+        window = launch.launch(exe, folder, root, model=model, effort=effort, name=_rufname_of(cfg))
     except launch.HookFehler as e:                    # Selbsttest der Kanal-Sperre für Unter-Agenten: ohne sie kein Start
         print(f"kushim startet Claude nicht: {e}. Die Sperre verhindert, dass Unter-Agenten über kushims Stimme oder "
               "Fenster sprechen; ohne sie wäre das möglich. Prüfe src/kushim/channel/kanal_hook.py und kushims Python.")
