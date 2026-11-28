@@ -12,14 +12,15 @@ Umgebung: `clean_env()` (keine fremden Schlüssel) plus `CLAUDE_CODE_DISABLE_NON
 Modell und Aufwand: `--model sonnet --effort high` (config.toml [claude] model/effort, fester Satz, leer = Standard).
 Agenten-Übersicht: `--settings run/kushim-hooks.json`, bei jedem Start neu erzeugt (`write_hook_settings`). Die Datei gibt NIE
 etwas frei: sie enthält genau `hooks`, `permissions` (nur `deny`) und `disableClaudeAiConnectors: true` (keine Konnektoren des
-claude.ai-Kontos). Die deny-Regeln verbieten `Edit`, `Write`, `MultiEdit` und `NotebookEdit` auf `<root>/run/**` und
+claude.ai-Kontos). Die deny-Regeln (`Edit(pfad)`, gilt in Claude Code für alle Bearbeitungswerkzeuge) verbieten das Bearbeiten von `<root>/run/**` und
 `<arbeitsordner>/.claude/settings*.json` (die eigene Sperre), wahlweise auch `<root>/src/kushim/channel/**` (`deny_regeln`).
 Hooks: `PreToolUse`, `PostToolUse` und `PostToolUseFailure` mit dem matcher
 `Agent|Task` rufen `channel/agent_hook.py` mit kushims Python und `-I` auf (Exec-Form, keine Shell, absolute Pfade). Das Skript
 hängt je Start und Ende eines Unter-Agenten eine Zeile an `run/agents.jsonl` an; `launch` leert die Datei bei jedem Start.
 Sperre für Unter-Agenten: ein zweiter `PreToolUse`-Eintrag mit dem matcher `mcp__nutzer__.*` ruft `channel/kanal_hook.py` auf
-(gleiche Exec-Form) und trägt `"onFailure": "block"` (startet der Hook nicht, endet er anders oder läuft er in die Zeitgrenze,
-blockiert Claude Code den Aufruf; ältere Versionen ignorieren das Feld). Er endet mit 2 (gesperrt), sobald die Eingabe ein
+(gleiche Exec-Form); der Hook-Eintrag selbst trägt `"onFailure": "block"` (startet der Hook nicht, endet er anders oder läuft
+er in die Zeitgrenze, blockiert Claude Code den Aufruf). Das Feld wirkt nur AM HOOK, nicht am Matcher-Eintrag: am 2026-11-28
+an Claude Code 2.1.329 nachgewiesen (am Matcher lief der Aufruf trotz Fehler durch). Ältere Versionen ignorieren das Feld. Er endet mit 2 (gesperrt), sobald die Eingabe ein
 `agent_id` trägt (Aufruf aus einem Unter-Agenten) oder nicht lesbar ist; nur im Hauptfaden endet er still mit 0. Vor dem Start
 prüft `kanal_hook_selbsttest` das am echten Prozess; schlägt das fehl, startet die Sitzung nicht (`HookFehler`). Ebenso nicht,
 wenn eine Quelle (`einstellungs_quellen`: Nutzer, Projekt, verwaltete Dateien, `managed-settings.d`, Registry) `disableAllHooks`
@@ -122,7 +123,10 @@ def _hook_entry(python: str, script: Path, timeout: int = AGENT_HOOK_TIMEOUT_S) 
 
 KUSHIM_ROOT = Path(__file__).resolve().parents[3]   # Repo-Wurzel (src/kushim/channel/launch.py), Standard für `root`
 # Bearbeitungswerkzeuge, denen die deny-Regeln der Sitzung die eigene Sperre verbieten (gilt auch für Unter-Agenten).
-DENY_WERKZEUGE = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+# Nur `Edit`: Claude Code 2.1.329 wertet Pfadregeln allein an `Edit(pfad)` aus ("Edit rules cover all file-editing tools") und
+# meldet `Write(pfad)`, `MultiEdit(pfad)`, `NotebookEdit(pfad)` bei jedem Start als wirkungslos. Am 2026-11-28 nachgewiesen:
+# mit der Edit-Regel wird auch ein Write nach run/ abgelehnt.
+DENY_WERKZEUGE = ("Edit",)
 _LAUFWERK = re.compile(r"^([A-Za-z]):(/.*)$")
 
 
@@ -157,12 +161,12 @@ def hook_settings(python: str = sys.executable, script: Path = AGENT_HOOK, kanal
     """Genau die Schlüssel `hooks`, `permissions` (nur `deny`) und `disableClaudeAiConnectors` (true). Kein `allow`, kein
     `ask`, kein `defaultMode`: die Datei kann nichts freigeben, nur verbieten. Hooks: absoluter Pfad zu Python und zum Skript,
     `-I`, keine Shell (Exec-Form mit `args`). Der Agenten-Hook gibt nie Text aus und endet immer mit 0; der Kanal-Hook
-    (`PreToolUse`, matcher KANAL_MATCHER, `onFailure: block`) gibt nie stdout aus und endet mit 0 (Hauptfaden) oder 2
+    (`PreToolUse`, matcher KANAL_MATCHER, `onFailure: block` am Hook selbst) gibt nie stdout aus und endet mit 0 (Hauptfaden) oder 2
     (gesperrt). deny-Regeln: `deny_regeln(root, folder, kanal_code)`."""
     hooks: dict[str, Any] = {event: [{"matcher": AGENT_MATCHER, "hooks": [_hook_entry(python, script)]}]
                              for event in AGENT_HOOK_EVENTS}
-    hooks["PreToolUse"].append({"matcher": KANAL_MATCHER, "hooks": [_hook_entry(python, kanal, KANAL_HOOK_TIMEOUT_S)],
-                                "onFailure": "block"})
+    hooks["PreToolUse"].append({"matcher": KANAL_MATCHER,        # onFailure gehört an den Hook (am Matcher wirkungslos)
+                                "hooks": [{**_hook_entry(python, kanal, KANAL_HOOK_TIMEOUT_S), "onFailure": "block"}]})
     return {"hooks": hooks, "permissions": {"deny": deny_regeln(root, folder, kanal_code)},
             "disableClaudeAiConnectors": True}
 

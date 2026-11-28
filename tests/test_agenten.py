@@ -450,12 +450,13 @@ def test_hook_settings_contain_only_hooks_for_the_agent_tool_and_the_channel_loc
     assert [g["matcher"] for g in data["hooks"]["PostToolUseFailure"]] == ["Agent|Task"]
     for event, groups in data["hooks"].items():
         for g in groups:
-            if g["matcher"] == "mcp__nutzer__.*":                              # nur die Sperre blockiert bei Fehlern
-                assert set(g) == {"matcher", "hooks", "onFailure"} and g["onFailure"] == "block"
-            else:
-                assert set(g) == {"matcher", "hooks"}
+            assert set(g) == {"matcher", "hooks"}                              # onFailure am Matcher wäre wirkungslos
             (h,) = g["hooks"]
-            assert set(h) == {"type", "command", "args", "timeout"} and h["type"] == "command"
+            if g["matcher"] == "mcp__nutzer__.*":                              # nur die Sperre blockiert bei Fehlern
+                assert set(h) == {"type", "command", "args", "timeout", "onFailure"} and h["onFailure"] == "block"
+            else:
+                assert set(h) == {"type", "command", "args", "timeout"}
+            assert h["type"] == "command"
             assert h["command"] == py and Path(h["command"]).is_absolute()
             assert h["args"][0] == "-I" and len(h["args"]) == 2
             ziel = KANAL if g["matcher"] == "mcp__nutzer__.*" else SCRIPT
@@ -1283,16 +1284,21 @@ def test_real_popen_runs_the_settings_check_and_starts_nothing(tmp_path, monkeyp
 
 # --- Zweite Härtung der Kanal-Sperre (Nachprüfung 2026-11-28) ---------------------------------------------------------
 
-def test_on_failure_block_sits_only_on_the_channel_matcher_entry():
+def test_on_failure_block_sits_on_the_channel_hook_itself_not_on_the_matcher():
+    # Am 2026-11-28 an Claude Code 2.1.329 nachgewiesen: am Matcher-Eintrag ist das Feld wirkungslos (der Aufruf läuft trotz
+    # Hook-Fehler durch), am Hook selbst blockiert es bei Startfehler, anderem Exit-Code und Zeitüberschreitung.
     data = launch.hook_settings("C:/Python/python.exe")
     for event, groups in data["hooks"].items():
         for g in groups:
             if event == "PreToolUse" and g["matcher"] == launch.KANAL_MATCHER:
-                assert g == {"matcher": "mcp__nutzer__.*", "hooks": g["hooks"], "onFailure": "block"}
-                assert "onFailure" not in g["hooks"][0]                          # am Matcher-Eintrag, nicht am Hook
+                assert g == {"matcher": "mcp__nutzer__.*", "hooks": g["hooks"]}  # nicht am Matcher-Eintrag
+                (h,) = g["hooks"]
+                assert h["onFailure"] == "block"                                 # am Hook selbst
             else:
                 assert g["matcher"] == launch.AGENT_MATCHER and "onFailure" not in g
-    assert sum(1 for gs in data["hooks"].values() for g in gs if "onFailure" in g) == 1
+                assert all("onFailure" not in h for h in g["hooks"])           # die Agenten-Übersicht blockiert nie
+    assert sum(1 for gs in data["hooks"].values() for g in gs for h in g["hooks"] if "onFailure" in h) == 1
+    assert not any("onFailure" in g for gs in data["hooks"].values() for g in gs)
 
 
 def test_written_hook_file_has_exactly_hooks_deny_and_no_connectors(tmp_path):
@@ -1314,12 +1320,13 @@ def _erwartete_formen(pfad: Path, muster: str):
     return ["//" + p.lstrip("/") + "/" + muster]
 
 
-def test_deny_rules_cover_run_and_project_settings_for_every_edit_tool(tmp_path):
+def test_deny_rules_cover_run_and_project_settings_with_edit_rules_only(tmp_path):
     root, folder = tmp_path / "kushim root", tmp_path / "Arbeits Ordner"
     regeln = launch.deny_regeln(root, folder)
     muster = _erwartete_formen(root / "run", "**") + _erwartete_formen(folder / ".claude", "settings*.json")
-    assert regeln == [f"{w}({m})" for w in ("Edit", "Write", "MultiEdit", "NotebookEdit") for m in muster]
-    assert len(regeln) == 4 * len(muster) and len(set(regeln)) == len(regeln)
+    assert regeln == [f"Edit({m})" for m in muster]                    # nur Edit: gilt für alle Bearbeitungswerkzeuge
+    assert launch.DENY_WERKZEUGE == ("Edit",)                          # Write/MultiEdit/NotebookEdit(pfad) wären wirkungslos
+    assert len(regeln) == len(muster) and len(set(regeln)) == len(regeln)
     for r in regeln:
         inhalt = r[r.index("(") + 1:-1]
         assert inhalt.startswith("//") and "\\" not in inhalt and r.endswith(")")
@@ -1395,7 +1402,7 @@ def test_selftest_still_passes_with_the_extended_settings_file(tmp_path):
     data = json.loads(launch.write_hook_settings(tmp_path, folder=tmp_path).read_text(encoding="utf-8"))
     (kanal_eintrag,) = [g for g in data["hooks"]["PreToolUse"] if g["matcher"] == launch.KANAL_MATCHER]
     (h,) = kanal_eintrag["hooks"]
-    assert Path(h["args"][1]) == KANAL.resolve() and kanal_eintrag["onFailure"] == "block"
+    assert Path(h["args"][1]) == KANAL.resolve() and h["onFailure"] == "block" and "onFailure" not in kanal_eintrag
 
 
 @pytest.mark.parametrize("data", [

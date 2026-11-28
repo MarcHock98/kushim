@@ -24,7 +24,7 @@ Verhalten:
 Restrisiko: Claude Code blockiert NUR bei Exit 2. Jeder andere Ausgang lässt den Aufruf durch, etwa wenn kushims Python fehlt
 oder nicht startet, Python vor diesem Skript abstürzt oder Claude Code selbst den Hook nach seiner Zeitgrenze abbricht. Dagegen
 prüft `launch.kanal_hook_selbsttest` den echten Prozess vor jedem Start; zur Laufzeit lässt sich das nicht ausschließen.
-Zusätzlich trägt der Matcher-Eintrag `"onFailure": "block"`: Versionen von Claude Code, die das Feld kennen, blockieren dann
+Zusätzlich trägt der Hook-Eintrag selbst (nicht der Matcher) `"onFailure": "block"`: Versionen von Claude Code, die das Feld kennen, blockieren dann
 auch, wenn der Hook nicht startet, mit einem anderen Code endet oder in die Zeitgrenze läuft (ältere ignorieren es).
 
 Regeln: nur Standardbibliothek, importiert kein `kushim`-Paket (Start mit `-I`). Hartes Zeitlimit ZEITLIMIT_S, danach Exit 2.
