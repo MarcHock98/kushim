@@ -191,9 +191,9 @@ class Window:
         self.closed.set()
 
 
-def start(env, *argv, no_ui=False):
+def start(env, *argv, no_ui=False, vollbild=False):
     from kushim.config import Config
-    args = SimpleNamespace(folder=None, mic=None, out=None, ui=False, no_ui=no_ui)
+    args = SimpleNamespace(folder=None, mic=None, out=None, ui=False, no_ui=no_ui, vollbild=vollbild)
     for a in argv:
         args.folder = a
     return cli._start(args, Config.load(env.cfg), env.proj.parent)
@@ -311,6 +311,56 @@ def test_ui_window_opens_once_the_api_is_ready_and_not_after_the_end(tmp_path, c
     assert len(opened) == 1 and "nicht verbinden" not in capsys.readouterr().out
 
 
+def test_ui_window_gets_the_fullscreen_argument_only_on_request(tmp_path):
+    import threading
+    from kushim import appstart
+    exe = appstart.ui_path(tmp_path)
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+
+    class Window:
+        def wait(self):
+            return 0
+    opened, seen = [], []
+    open_ = lambda a, **k: opened.append(a) or seen.append(k) or Window()             # noqa: E731
+    cli._open_ui_window(tmp_path, threading.Event(), [], popen=open_, wait=lambda root, since, alive: True, fullscreen=True)
+    cli._open_ui_window(tmp_path, threading.Event(), [], popen=open_, wait=lambda root, since, alive: True)
+    assert opened == [[str(exe), "--fullscreen"], [str(exe)]]                          # Liste, keine Shell
+    assert all("shell" not in k for k in seen)
+
+
+def test_start_option_vollbild_is_parsed_and_off_by_default(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "_start", lambda args, cfg, root: seen.append(args.vollbild) or 0)
+    assert cli.main(["start", "--vollbild"]) == 0
+    assert cli.main(["start"]) == 0
+    assert cli.main([]) == 0
+    assert seen == [True, False, False]
+    assert "--vollbild" in cli.HELP
+
+
+@pytest.mark.parametrize("vollbild", [True, False])
+def test_start_hands_the_fullscreen_choice_to_the_ui_window(env, vollbild):
+    import threading
+    import kushim.procflags as pf
+    env.mp.setattr(pf, "kill_tree", lambda pid: env.window.close())
+    asked, called = [], threading.Event()
+
+    def fake_open(root, done, procs, **kw):
+        asked.append(kw.get("fullscreen"))
+        called.set()
+    env.mp.setattr(cli, "_open_ui_window", fake_open)
+
+    def talk(argv):
+        env.talked.append(argv)
+        called.wait(5.0)
+        return 0
+    env.mp.setattr(cli, "_main", talk)
+    assert start(env, vollbild=vollbild) == 0
+    assert asked == [vollbild]
+    assert env.talked == [["talk", "--ui"]]                                             # Sprache unverändert, kein Vollbild-Argument
+
+
 def test_closing_by_kushim_itself_does_not_trigger_the_shutdown_again(tmp_path):
     import threading
     from kushim import appstart
@@ -392,6 +442,14 @@ def test_restart_flag_set_during_the_run_restarts_after_cleanup(restart_env, cap
     out = capsys.readouterr().out
     assert "Neustart angefordert" in out and "startet in einem neuen Fenster neu" in out
     assert out.index("Claude-Sitzung beendet") < out.index("startet in einem neuen Fenster neu")
+
+
+def test_restart_keeps_the_fullscreen_option(restart_env):
+    env = restart_env
+    env.mp.setattr(cli, "_main", _talk_that_asks_for_restart(env))
+    with pytest.raises(KeyboardInterrupt):
+        start(env, "proj", no_ui=True, vollbild=True)
+    assert len(env.restarts) == 1 and env.restarts[0][-4:] == ["start", "proj", "--no-ui", "--vollbild"]
 
 
 def test_no_restart_while_the_kill_switch_is_active(restart_env, capsys):

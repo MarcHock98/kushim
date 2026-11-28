@@ -13,7 +13,7 @@ import { ViewCard, ViewTabs } from "./components/stage/ViewCard";
 import { ART_LABEL, hasSystem, parseItem, type View as StageView } from "./lib/stage";
 import { mergeEntries, parseEntry, Transcript, youText, type Entry } from "./components/Transcript";
 import { YouLine } from "./components/YouLine";
-import { IconHome, IconMemory, IconOverview, IconShield } from "./components/Icons";
+import { IconFullscreen, IconFullscreenExit, IconHome, IconMemory, IconOverview, IconShield } from "./components/Icons";
 import { HaltedBanner, KillButton } from "./components/KillButton";
 import { ApiClient, type Credentials } from "./lib/api";
 import { isAvatarState, resolveState, STATE_VIEW, type AvatarState } from "./lib/avatarState";
@@ -21,7 +21,7 @@ import { MockSocket } from "./lib/mock";
 import { SetupHost } from "./components/SetupWizard";      // E3: Setup-Assistent
 import { avatarSize, coreSmall, useBoxSize } from "./lib/useBoxSize";
 import { CompactBar, UsageLine, useUsage } from "./components/CompactBar";   // E2: kleines Fenster und Verbrauch
-import { windowCommand } from "./lib/windowCmd";
+import { inTauri, windowCommand, windowQuery } from "./lib/windowCmd";
 import { parseTts, VoiceChip, type TtsState } from "./components/VoiceChip";
 
 const WHY: Record<string, string> = {
@@ -132,15 +132,33 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
   const onTopRef = useRef(false);
   const kleinRef = useRef<HTMLButtonElement | null>(null);
   const bigScroll = useRef(0);
+  // Vollbild (nur in der App, nur im großen Fenster). Aus dem Vollbild ins kleine Fenster verlässt der Rustteil das Vollbild
+  // selbst (Plan in set_compact) und stellt es beim Zurück auf groß wieder her; die Oberfläche merkt sich dasselbe.
+  const [canFull] = useState(inTauri);
+  const [full, setFull] = useState(false);
+  const fullRef = useRef(false);
+  const fullBeforeSmall = useRef(false);
+  const fullTouched = useRef(false);                    // schon umgeschaltet: eine spätere Antwort von is_fullscreen zählt nicht
+  const showFull = useCallback((on: boolean) => { fullRef.current = on; setFull(on); }, []);
+  const toggleFull = useCallback(() => {
+    if (compactRef.current || !inTauri()) return;
+    const on = !fullRef.current;
+    fullTouched.current = true;
+    showFull(on);
+    void windowCommand("set_fullscreen", { on }).then((ok) => { if (!ok && fullRef.current === on && !compactRef.current) showFull(!on); });
+  }, [showFull]);
   const toggleCompact = useCallback(() => {
     const on = !compactRef.current;
     if (on) bigScroll.current = viewRef.current?.scrollTop ?? 0;     // versteckt verliert der Bereich die Scrollposition
+    fullTouched.current = true;
+    if (on) { fullBeforeSmall.current = fullRef.current; showFull(false); }
+    else { showFull(fullBeforeSmall.current); fullBeforeSmall.current = false; }
     compactRef.current = on;
     onTopRef.current = on;                              // klein: immer im Vordergrund an (abschaltbar), groß: aus
     setCompact(on);
     setOnTop(on);
     void windowCommand("set_compact", { on });
-  }, []);
+  }, [showFull]);
   const toggleOnTop = useCallback(() => {
     const on = !onTopRef.current;
     onTopRef.current = on;
@@ -156,9 +174,23 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleCompact]);
+  useEffect(() => {                                     // F11: Vollbild an/aus; nur ohne Strg/Alt/Meta, nur in der App, nicht im kleinen Fenster
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F11" || e.ctrlKey || e.altKey || e.metaKey || compactRef.current || !inTauri()) return;
+      e.preventDefault();
+      if (!e.repeat) toggleFull();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleFull]);
   useEffect(() => {                                     // Start (auch nach F5 im kleinen Fenster): Rustteil auf groß, wie die Oberfläche
     void windowCommand("set_compact", { on: false });
-  }, []);
+    let stop = false;
+    void windowQuery("is_fullscreen").then((on) => {    // mit --fullscreen gestartet oder im Vollbild neu geladen
+      if (!stop && on !== null && !fullTouched.current && !compactRef.current) showFull(on);
+    });
+    return () => { stop = true; };
+  }, [showFull]);
   const wasCompact = useRef(false);
   useLayoutEffect(() => {                               // zurück im großen Fenster: dieselbe Scrollposition, bevor gezeichnet wird
     if (!compact && wasCompact.current && viewRef.current) viewRef.current.scrollTop = bigScroll.current;
@@ -462,6 +494,12 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
         <span className="label brand-sub">Sprachassistent</span>
         <span className="status" aria-live={stateView.live} title={stateView.label}>{stateView.label}</span>
         {voice.active && voice.tts && <VoiceChip tts={voice.tts} />}
+        {canFull && (
+          <button type="button" className="head-small head-full" aria-pressed={full} onClick={toggleFull}
+            title={full ? "Vollbild beenden (F11)" : "Vollbild (F11)"}>
+            {full ? <IconFullscreenExit /> : <IconFullscreen />}<span className="head-word">{full ? "Vollbild beenden" : "Vollbild"}</span>
+          </button>
+        )}
         <button ref={kleinRef} type="button" className="head-small" onClick={toggleCompact} title="Kleines Fenster (Strg+Umschalt+M)">Klein</button>
         <KillButton onKill={() => void doKill()} />
       </header>

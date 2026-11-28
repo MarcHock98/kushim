@@ -16,7 +16,7 @@ const { invoke } = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const TOKEN = "t".repeat(43);
-const WINDOW_CMDS = ["set_compact", "set_always_on_top", "grow_for_approval", "attention"];
+const WINDOW_CMDS = ["set_compact", "set_always_on_top", "grow_for_approval", "attention", "set_fullscreen", "is_fullscreen"];
 const POLLS = new Set(["safety.status", "voice.state", "approvals.get", "transcript.get", "safety.overview", "stage.get", "usage.get",
   "dashboard.get", "system.stats", "claude.folder_list", "memory.search", "setup.status", "setup.checks",
   "werkstatt.get"]);
@@ -421,11 +421,11 @@ describe("Freigaben im kleinen Fenster: Abläufe", () => {
   const REQ2 = { ...REQ, request_id: "r2", digest: "b".repeat(64), input_preview: "zweite Anfrage" };
   const winCalls = () => invoke.mock.calls.map(([cmd, args]) => `${cmd}${(args as { on?: boolean } | undefined)?.on === undefined ? "" : `:${(args as { on: boolean }).on}`}`);
 
-  it("beim Start wird der Rustteil einmal auf groß gesetzt (F5 im kleinen Fenster)", async () => {
+  it("beim Start wird der Rustteil einmal auf groß gesetzt (F5 im kleinen Fenster) und nach dem Vollbild gefragt", async () => {
     tauri(true);
     const sock: { current?: MockSocket } = {};
     await start(sock);
-    expect(winCalls()).toEqual(["set_compact:false"]);
+    expect(winCalls()).toEqual(["set_compact:false", "is_fullscreen"]);
   });
 
   it("Reihenfolge: set_compact ist fertig, bevor grow_for_approval startet; zurück erst set_compact, dann grow(false)", async () => {
@@ -441,7 +441,8 @@ describe("Freigaben im kleinen Fenster: Abläufe", () => {
     const sock: { current?: MockSocket } = {};
     await start(sock, (m) => { m.pending = [{ ...REQ }]; });
     await waitFor(() => expect(screen.getByRole("alertdialog")).toBeInTheDocument(), { timeout: 3000 });
-    await waitFor(() => expect(log).toEqual(["start set_compact false", "ende set_compact false"]));   // Start-Befehl (F5) fertig
+    await waitFor(() => expect(log).toEqual(["start set_compact false", "ende set_compact false",       // Start-Befehle (F5) fertig
+      "start is_fullscreen undefined", "ende is_fullscreen undefined"]));
     log.length = 0;
     await toSmall();
     await waitFor(() => expect(log).toContain("ende attention undefined"));

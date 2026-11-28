@@ -170,10 +170,12 @@ def restart_requested(root: Path) -> bool:
 
 
 def restart_argv(folder_name: str, mic: str | None = None, out: str | None = None, no_ui: bool = False,
-                 python: str = sys.executable) -> list[str]:
-    """Befehlszeile für das neue `kushim start` (gleicher Ordner, gleiche Geräte). Nur feste Teile und die schon geprüften Werte."""
+                 python: str = sys.executable, vollbild: bool = False) -> list[str]:
+    """Befehlszeile für das neue `kushim start` (gleicher Ordner, gleiche Geräte, mit oder ohne Oberfläche und Vollbild).
+    Nur feste Teile und die schon geprüften Werte."""
     return [python, "-c", "import sys; from kushim.cli import main; sys.exit(main())", "start", folder_name,
-            *(["--mic", mic] if mic else []), *(["--out", out] if out else []), *(["--no-ui"] if no_ui else [])]
+            *(["--mic", mic] if mic else []), *(["--out", out] if out else []), *(["--no-ui"] if no_ui else []),
+            *(["--vollbild"] if vollbild else [])]
 
 
 def restart_env(base: dict[str, str] | None = None) -> dict[str, str]:

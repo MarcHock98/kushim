@@ -631,6 +631,13 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
    links Kern und Zustandswort, rechts oben „Groß“ und NOTAUS in voller Größe, Mitte letzter Befehl (gekürzt, ganzer Text im title),
    unten Verbrauch und „Immer im Vordergrund“. Bei einer Freigabe bekommt die Leiste die ganze Breite und scrollt in sich. */
 .head-small { flex-shrink: 0; }
+/* Vollbild im Kopf: Symbol plus Wort; unter 800 px nur das Symbol (Wort bleibt für Screenreader, dazu title) */
+.head-full { display: inline-flex; align-items: center; gap: var(--s-2); white-space: nowrap; }
+.head-full[aria-pressed="true"] { border-color: var(--arc); color: var(--arc); }
+@media (max-width: 799px) {
+  .head-full { min-width: var(--hit); padding: 0 var(--s-2); justify-content: center; }
+  .head-full .head-word { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+}
 .app.is-compact { display: block; height: 100%; }
 .compact { height: 100%; display: grid; grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
            grid-template-areas: "core actions" "core text" "foot foot"; gap: var(--s-2) var(--s-3); padding: var(--s-2) var(--s-3); overflow: hidden; background: var(--bg-1); }
