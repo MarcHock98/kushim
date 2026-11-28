@@ -21,7 +21,9 @@ Sprachprozess; daran erkennt die Oberfläche einen Neustart:
   darum nichts an der Anzeige.
 - `aufgabe`, die wie eine Systemansage aussieht (`safety.imitation.imitates_system` oder das Muster `_claims_system` aus
   `stage/schema.py`) oder einen der Wortteile aus SPERRWORTE enthält (Freigabe, Erlaubnis, Bestätigung, Notaus, System,
-  Regel), wird durch "Aufgabe" ersetzt; leere Aufgaben ebenfalls. Kein Prompt, keine Antwort: die stehen nie in der Datei.
+  Regel; auch in der Fassung nur aus Buchstaben, also "F r e i g a b e" oder "Frei-gabe") oder Buchstaben aus mehr als einer
+  Schrift mischt (etwa kyrillische zwischen lateinischen), wird durch "Aufgabe" ersetzt; leere Aufgaben ebenfalls. Kein
+  Prompt, keine Antwort: die stehen nie in der Datei.
 - `on_event(name, fields)` (z. B. talk.log) bekommt nur Ereignisnamen und Zahlen: `agent_start`, `agent_ende` (ok),
   `agent_abbruch` (n). Nie Text.
 """
@@ -67,6 +69,11 @@ def _norm(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c)[0] != "C")
 
 
+def _schriften(text: str) -> set[str]:
+    """Schriften der Buchstaben (erstes Wort des Unicode-Namens, z. B. LATIN, CYRILLIC, GREEK); ohne Namen: "UNBEKANNT"."""
+    return {unicodedata.name(c, "UNBEKANNT").split(" ")[0] for c in text if c.isalpha()}
+
+
 def _printable_line(text: str) -> bool:
     return all(c.isprintable() for c in text)
 
@@ -110,7 +117,10 @@ def safe_aufgabe(text: str) -> str:
         if imitation.imitates_system(text) or stage_schema._claims_system(text):
             return ERSATZ
         norm = _norm(text)
-        if any(w in norm for w in SPERRWORTE):
+        nur_buchstaben = "".join(c for c in norm if c.isalpha())      # fängt "F r e i g a b e" und "Frei-gabe"
+        if any(w in norm or w in nur_buchstaben for w in SPERRWORTE):
+            return ERSATZ
+        if len(_schriften(norm)) > 1:                                 # z. B. kyrillische Buchstaben zwischen lateinischen
             return ERSATZ
     except Exception:                               # noqa: BLE001 (im Zweifel ersetzen)
         return ERSATZ
