@@ -16,18 +16,33 @@ from kushim.safety import killswitch
 EXE = Path("C:/fake/claude.exe")
 
 
-def test_mcp_config_names_only_the_kushim_channel_server(tmp_path):
+def test_mcp_config_names_only_the_channel_server_nutzer(tmp_path):
     cfg = launch.mcp_config("C:/py/python.exe")
-    assert cfg == {"mcpServers": {"kushim": {"command": "C:/py/python.exe", "args": ["-m", "kushim.channel"]}}}
+    assert launch.SERVER_NAME == "nutzer"                                       # Claude Code zeigt "nutzer: ..." (2026-11-28)
+    assert cfg == {"mcpServers": {"nutzer": {"command": "C:/py/python.exe", "args": ["-m", "kushim.channel"]}}}
     path = launch.write_mcp_config(tmp_path, "C:/py/python.exe")
     assert path == tmp_path / "run" / "kushim-mcp.json" and json.loads(path.read_text(encoding="utf-8")) == cfg
 
 
-def test_argv_loads_only_the_kushim_server_as_development_channel():
+def test_old_mcp_config_with_the_server_name_kushim_is_rewritten_not_merged(tmp_path):
+    old = tmp_path / "run" / "kushim-mcp.json"                                  # so von kushim bis 2026-11-28 geschrieben
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps({"mcpServers": {"kushim": {"command": "C:/alt/python.exe", "args": ["-m", "kushim.channel"]}}}),
+                   encoding="utf-8")
+    launch.write_mcp_config(tmp_path, "C:/py/python.exe")
+    servers = json.loads(old.read_text(encoding="utf-8"))["mcpServers"]
+    assert list(servers) == ["nutzer"] and servers["nutzer"]["command"] == "C:/py/python.exe"   # nie beide Namen
+    assert not (tmp_path / "run" / "kushim-mcp.tmp").exists()
+    old.write_text("{kaputt", encoding="utf-8")                                 # auch eine kaputte alte Datei: einfach ersetzt
+    launch.write_mcp_config(tmp_path, "C:/py/python.exe")
+    assert json.loads(old.read_text(encoding="utf-8")) == launch.mcp_config("C:/py/python.exe")
+
+
+def test_argv_loads_only_the_nutzer_server_as_development_channel():
     argv = launch.claude_argv(EXE, Path("C:/k/run/kushim-mcp.json"), "sid")
     assert argv == [str(EXE), "--session-id", "sid", "--name", "kushim", "--strict-mcp-config", "--mcp-config",
-                    str(Path("C:/k/run/kushim-mcp.json")), "--allowedTools", "mcp__kushim__sprich,mcp__kushim__zeige,mcp__kushim__entwickle",
-                    "--dangerously-load-development-channels", "server:kushim"]
+                    str(Path("C:/k/run/kushim-mcp.json")), "--allowedTools", "mcp__nutzer__sprich,mcp__nutzer__zeige,mcp__nutzer__entwickle",
+                    "--dangerously-load-development-channels", "server:nutzer"]
     assert not any("skip-permissions" in a or "bypass" in a.lower() for a in argv)
 
 
@@ -37,10 +52,10 @@ def test_argv_pre_allows_exactly_the_three_kushim_tools_and_nothing_broader():
              or "dangerously-skip" in a or a.startswith("--allow")]
     assert flags == ["--allowedTools"]                                         # genau eine Freigabe-Angabe, kein Modus
     allowed = argv[argv.index("--allowedTools") + 1].split(",")
-    assert allowed == ["mcp__kushim__sprich", "mcp__kushim__zeige", "mcp__kushim__entwickle"]
+    assert allowed == ["mcp__nutzer__sprich", "mcp__nutzer__zeige", "mcp__nutzer__entwickle"]
     assert not any(ch in a for a in allowed for ch in "*?() ")                  # kein Platzhalter, kein Muster, kein Leerzeichen
     lowered = " ".join(argv).lower()
-    assert not any(t in lowered for t in ("bash", "powershell", "write", "edit", "webfetch", "mcp__kushim__*"))
+    assert not any(t in lowered for t in ("bash", "powershell", "write", "edit", "webfetch", "mcp__nutzer__*", "mcp__kushim__"))
     assert "--disallowedTools" not in argv and "--permission-mode" not in argv
 
 
@@ -55,8 +70,9 @@ def test_model_and_effort_go_into_argv_only_from_the_fixed_set():
     argv = launch.claude_argv(EXE, Path("C:/k/run/kushim-mcp.json"), "sid", model="sonnet", effort="high")
     assert argv[argv.index("--model") + 1] == "sonnet" and argv[argv.index("--effort") + 1] == "high"
     assert argv.count("--model") == 1 and argv.count("--effort") == 1
-    assert argv[argv.index("--allowedTools") + 1] == "mcp__kushim__sprich,mcp__kushim__zeige,mcp__kushim__entwickle"   # bleibt genau die drei
-    assert argv[-2:] == ["--dangerously-load-development-channels", "server:kushim"]
+    assert argv[argv.index("--allowedTools") + 1] == "mcp__nutzer__sprich,mcp__nutzer__zeige,mcp__nutzer__entwickle"   # bleibt genau die drei
+    assert argv[-2:] == ["--dangerously-load-development-channels", "server:nutzer"]
+    assert argv.count("--dangerously-load-development-channels") == 1 and "server:kushim" not in argv   # nur ein Channel
     assert "--model" not in launch.claude_argv(EXE, Path("c.json"), "sid", model="", effort="")  # leer = Standard von Claude Code
     only_effort = launch.claude_argv(EXE, Path("c.json"), "sid", model="", effort="max")
     assert "--model" not in only_effort and only_effort[only_effort.index("--effort") + 1] == "max"
@@ -99,7 +115,7 @@ def test_launch_opens_claude_in_the_folder(tmp_path, monkeypatch):
     launch.launch(EXE, tmp_path / "proj", tmp_path, popen=lambda argv, **kw: seen.update(argv=argv, **kw))
     assert seen["cwd"] == str(tmp_path / "proj") and seen["creationflags"] == launch.CREATE_NEW_CONSOLE
     assert seen["argv"][:5] == ["cmd.exe", "/k", "title", "kushim-Claude", "&"]                 # Fenster bleibt sichtbar
-    assert seen["argv"][-1] == "server:kushim" and seen["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    assert seen["argv"][-1] == "server:nutzer" and seen["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
     assert seen["env"]["CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF"] == "1"
     a = seen["argv"]
     assert a[a.index("--model") + 1] == "sonnet" and a[a.index("--effort") + 1] == "high"     # Standard: Sonnet, Aufwand hoch

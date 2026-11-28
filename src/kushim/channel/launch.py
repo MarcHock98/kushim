@@ -1,8 +1,8 @@
 """Claude Code mit dem kushim-Channel starten, zeigen und beenden (Roadmap v2 B5).
 
 Gestartet wird `claude --session-id <uuid> --name kushim --strict-mcp-config --mcp-config run/kushim-mcp.json
---dangerously-load-development-channels server:kushim` im freigegebenen Arbeitsordner, unter Windows in einem eigenen
-`cmd`-Fenster ("kushim-Claude"), das offen bleibt. `--strict-mcp-config` lädt nur den kushim-Server (keine anderen MCP-Server
+--dangerously-load-development-channels server:nutzer` im freigegebenen Arbeitsordner, unter Windows in einem eigenen
+`cmd`-Fenster ("kushim-Claude"), das offen bleibt. `--strict-mcp-config` lädt nur den Sprachkanal-Server `nutzer` (keine anderen MCP-Server
 oder Konnektoren). Claude zeigt beim Start einen Bestätigungsdialog für den Entwicklungs-Channel; den bestätigt der Nutzer.
 Claude Code führt Sitzungen über einen Hintergrund-Dienst aus: Ohne Fenster liefe die Sitzung unsichtbar weiter. Darum merkt
 sich kushim die Sitzungs-ID (`run/claude-session.txt`), beendet die Sitzung, wenn das Fenster geschlossen wird oder kushim endet
@@ -26,7 +26,11 @@ from typing import Any, Callable
 from ..claude_cli.base import clean_env
 from ..procflags import hidden
 
-SERVER_NAME = "kushim"
+# Name des Sprachkanal-Servers (Entscheidung des Nutzers 2026-11-28): Claude Code beschriftet Nachrichten aus dem Channel mit
+# diesem Namen, im Claude-Fenster steht der gesprochene Satz also als "nutzer: ...". Das Produkt und Claudes Rolle heißen
+# weiter kushim. Bis 2026-11-28 hieß der Server "kushim"; `write_mcp_config` schreibt die Konfiguration bei jedem Start
+# vollständig neu, eine alte Datei mit dem alten Schlüssel bleibt also nie stehen (nie beide Namen zugleich).
+SERVER_NAME = "nutzer"
 SESSION_NAME = "kushim"
 WINDOW_TITLE = "kushim-Claude"
 CONFIG = Path("run") / "kushim-mcp.json"
@@ -50,10 +54,13 @@ _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 
 def mcp_config(python: str = sys.executable) -> dict[str, Any]:
+    """Genau ein Server: der Sprachkanal unter SERVER_NAME (kein alter Name daneben)."""
     return {"mcpServers": {SERVER_NAME: {"command": python, "args": ["-m", "kushim.channel"]}}}
 
 
 def write_mcp_config(root: Path, python: str = sys.executable) -> Path:
+    """Schreibt `run/kushim-mcp.json` bei jedem Start komplett neu (atomar). Was vorher darin stand, etwa der alte
+    Servername "kushim" von vor 2026-11-28, wird nie gelesen oder übernommen, sondern ersetzt."""
     path = root / CONFIG
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

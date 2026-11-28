@@ -1,6 +1,6 @@
 """Ist der kushim-Channel in Claude Code wirklich an? Prüfung über Claude Codes eigenes MCP-Protokoll (2026-11-23).
 
-Claude Code 2.1.329 schreibt je Sitzung eine Datei nach `%LOCALAPPDATA%/claude-cli-nodejs/Cache/<Ordner>/mcp-logs-kushim/`
+Claude Code 2.1.329 schreibt je Sitzung eine Datei nach `%LOCALAPPDATA%/claude-cli-nodejs/Cache/<Ordner>/mcp-logs-nutzer/`
 (`<Ordner>`: Arbeitsordner, jedes Zeichen außer A-Z, a-z, 0-9 wird "-"). Steht darin "channels feature is not currently
 available" und nicht "Channel notifications registered", verwirft Claude Code alles, was kushim schickt: Der Nutzer redet,
 aber nichts kommt an. Dann sagt kushim das deutlich (Terminal und einmal per Stimme), statt still zu warten.
@@ -16,7 +16,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
-SERVER = "kushim"
+# Claude Code benennt den Protokollordner nach dem MCP-Server; muss launch.SERVER_NAME sein (Test prüft das). Ältere Ordner
+# unter dem alten Servernamen (bis 2026-11-28 "kushim") werden nicht mehr gelesen.
+SERVER = "nutzer"
 MARK_OFF = b"channels feature is not currently available"
 MARK_ON = b"Channel notifications registered"
 READ_LIMIT = 64 * 1024          # die Marker stehen in den ersten Zeilen (Verbindungsaufbau); mehr wird nie gelesen
@@ -33,7 +35,7 @@ def project_key(folder: Path) -> str:
 
 
 def log_dir(folder: Path, local_appdata: str | None = None) -> Path | None:
-    """Ordner mit den MCP-Protokollen des kushim-Servers für diesen Arbeitsordner; None ohne LOCALAPPDATA."""
+    """Ordner mit den MCP-Protokollen des Sprachkanal-Servers (`nutzer`) für diesen Arbeitsordner; None ohne LOCALAPPDATA."""
     base = local_appdata if local_appdata is not None else os.environ.get("LOCALAPPDATA", "")
     if not base:
         return None

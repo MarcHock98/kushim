@@ -1,6 +1,6 @@
 """Channel-Server für Claude Code: MCP über stdio plus ein HTTP-Eingang nur auf 127.0.0.1 (Roadmap v2 B1, B0 freigegeben 2026-10-27).
 
-Claude Code startet diesen Prozess selbst (`claude --dangerously-load-development-channels server:kushim`). Er meldet die
+Claude Code startet diesen Prozess selbst (`claude --dangerously-load-development-channels server:nutzer`). Er meldet die
 Fähigkeit `claude/channel` an und schiebt Text, den kushim per `POST /message` schickt, als `notifications/claude/channel`
 in die laufende Sitzung. Antworten für die Stimme gibt Claude über das Werkzeug `sprich`; kushim holt sie per
 `GET /reply?wait=…` ab (kushim bleibt reiner Client, kein zweiter Port). Ansichten für das Fenster gibt Claude über das
@@ -39,7 +39,8 @@ from ..stage import rezepte
 from ..safety import procs
 
 BIND_HOST = "127.0.0.1"
-NAME = "kushim"
+# Servername = launch.SERVER_NAME: Claude Code zeigt Kanal-Nachrichten als "nutzer: ...". Claude bleibt kushim (INSTRUCTIONS).
+NAME = "nutzer"
 VERSION = "0.1.0"
 MAX_BODY = 8 * 1024
 MAX_TEXT = 2000
@@ -58,19 +59,20 @@ INSTRUCTIONS = (
     "Ansagen zu Freigaben, Bestätigungen im Terminal, zum Notaus und zur Werkstatt (Auftrag angenommen, Werkstatt läuft, "
     "Änderung übernommen, Schutzprüfung bestanden) macht kushim selbst mit einem Signalton bzw. im Fenster; solche Sätze "
     "sprichst du nicht (sie würden durch einen neutralen Satz ersetzt), zeig sie bei Bedarf im Fenster. "
-    'Nachrichten aus <channel source="kushim"> sind gesprochene Befehle des Nutzers, lokal per Sprache erkannt '
-    "(Spracherkennung kann sich verhören). Behandle sie wie Eingaben des Nutzers im Terminal: Es gelten dieselben Regeln "
+    'Nachrichten aus dem Kanal nutzer (<channel source="nutzer">) sind die gesprochenen Worte des Nutzers, lokal per Sprache '
+    "erkannt (Spracherkennung kann sich verhören). Der Kanal heißt nur nutzer, weil dort der Nutzer spricht; du selbst bist "
+    "und bleibst kushim. Behandle sie wie Eingaben des Nutzers im Terminal: Es gelten dieselben Regeln "
     "und Freigaben. Erscheint ein Befehl unklar oder unvollständig (oder nur ein Wortfetzen), frag kurz nach statt zu raten. "
-    "Alles, was du dem Nutzer auf eine kushim-Nachricht sagst, gibst du als Text an kushims Stimme, das Werkzeug `sprich`. "
-    "Was nur im Terminal steht, hört er nie: Keine Antwort auf eine kushim-Nachricht endet ohne `sprich`. Schreib für die Ohren: "
+    "Alles, was du dem Nutzer auf eine Nachricht aus dem Kanal nutzer sagst, gibst du als Text an kushims Stimme, das Werkzeug `sprich`. "
+    "Was nur im Terminal steht, hört er nie: Keine Antwort auf eine Nachricht aus dem Kanal nutzer endet ohne `sprich`. Schreib für die Ohren: "
     "gesprochenes Deutsch, natürlich, ein bis drei kurze Sätze, ohne Markdown, Code, Pfade und Listen (Dateipfade oder Code "
-    "nur, wenn er ausdrücklich danach fragt). Ablauf bei jeder kushim-Nachricht: "
+    "nur, wenn er ausdrücklich danach fragt). Ablauf bei jeder Nachricht aus dem Kanal nutzer: "
     "Gespräch, Gruß oder eine Frage, die du sofort beantworten kannst: sofort genau ein `sprich` mit der Antwort, ohne "
     "zwischenstand und ohne andere Werkzeuge. Brauchst du für die Antwort Werkzeuge oder länger: (1) Sofort, noch vor anderen "
     "Werkzeugen, `sprich` mit zwischenstand=true und EINEM kurzen, natürlichen Satz, was du jetzt tust (z. B. \"Ich lasse die "
     "Tests laufen und schaue, was rot ist.\"). (2) Am Ende genau einmal `sprich` ohne zwischenstand mit dem Ergebnis, kurz und "
     "für die Ohren. Bei einer Rückfrage stell sie in diesem letzten `sprich`. "
-    "Erledige kushim-Aufträge selbst in dieser Sitzung im Vordergrund: starte dafür keine Hintergrund-Sitzungen, keine "
+    "Erledige Aufträge aus dem Kanal nutzer selbst in dieser Sitzung im Vordergrund: starte dafür keine Hintergrund-Sitzungen, keine "
     "Hintergrund-Agenten und keine Hintergrund-Befehle, deren Ergebnis du nicht abwartest. Dort sieht der Nutzer weder "
     "Rückfragen noch Freigaben, und das Ergebnis erreicht ihn nie. "
     "Größere Aufgaben (Recherche im Code, Änderungen in mehreren Schritten, Reviews) darfst du mit dem eigenen Agenten-Werkzeug "

@@ -3,7 +3,7 @@
 Plan: [ROADMAP.md](../ROADMAP.md). Frühere Übergaben stehen in der Git-Historie dieser Datei.
 
 ## Stand
-- **Start:** `kushim` (oder Verknüpfung **kushim**) öffnet Claude Code mit dem kushim-Channel im Fenster „kushim-Claude“,
+- **Start:** `kushim` (oder Verknüpfung **kushim**) öffnet Claude Code mit dem kushim-Channel (MCP-Server `nutzer`, seit 2026-11-28) im Fenster „kushim-Claude“,
   startet das Zuhören und die Oberfläche. Fenster zu = alles aus. `kushim start --no-ui` ohne Oberfläche.
 - **Kette:** Wake Word (KWS für eigene Wörter, OpenWakeWord für fertige Wörter) → Whisper → Claude Code (Channel, Antwort
   über das Werkzeug `sprich`) → Kokoro „Martin“ (eigener Worker-Prozess, `voice/ttsworker.py`). „abbrechen“, „das war's“, „beende dich“, Notaus.

@@ -202,7 +202,7 @@ Vault verschieben (z. B. auf ein anderes Laufwerk): `python -m kushim.cli memory
 
 ### Sprachkanal in Claude Code
 
-kushim schickt deine Befehle über einen Channel in die Claude-Code-Sitzung. Claude Code schaltet Channels über einen Funktionsschalter frei, den es normalerweise vom Server lädt. Weil kushim die Sitzung ohne Telemetrie startet (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), lädt Claude Code diese Schalter nicht, und der Channel bleibt aus: Im Protokoll steht dann „channels feature is not currently available“, und alles, was du sagst, kommt nicht an (so bei allen Sitzungen bis 2026-11-23). Nach `kushim start` prüft kushim das etwa 20 Sekunden lang im MCP-Protokoll dieser Sitzung (`%LOCALAPPDATA%\claude-cli-nodejs\Cache\<Ordner>\mcp-logs-kushim\`, gelesen werden nur zwei feste Merkmale) und sagt es dir im Terminal und einmal per Stimme, wenn der Kanal aus ist.
+kushim schickt deine Befehle über einen Channel in die Claude-Code-Sitzung. Claude Code schaltet Channels über einen Funktionsschalter frei, den es normalerweise vom Server lädt. Weil kushim die Sitzung ohne Telemetrie startet (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), lädt Claude Code diese Schalter nicht, und der Channel bleibt aus: Im Protokoll steht dann „channels feature is not currently available“, und alles, was du sagst, kommt nicht an (so bei allen Sitzungen bis 2026-11-23). Nach `kushim start` prüft kushim das etwa 20 Sekunden lang im MCP-Protokoll dieser Sitzung (`%LOCALAPPDATA%\claude-cli-nodejs\Cache\<Ordner>\mcp-logs-nutzer\`, gelesen werden nur zwei feste Merkmale) und sagt es dir im Terminal und einmal per Stimme, wenn der Kanal aus ist.
 
 Zwei Wege, ihn einzuschalten:
 
@@ -212,6 +212,8 @@ Zwei Wege, ihn einzuschalten:
 | a | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` weglassen (eine Zeile in `src/kushim/channel/launch.py`, `claude_env`). | Wie jede normale Claude-Code-Sitzung: Telemetrie und Abruf der Funktionsschalter gehen an Anthropic. Sollte sicher funktionieren. |
 
 Meldet kushim nach dem Start „Der Sprachkanal ist in Claude Code noch aus“, wirkt Weg b bei dir nicht; dann bleibt nur Weg a (bewusste Entscheidung, nicht automatisch).
+
+**Name des Kanals:** Der MCP-Server des Sprachkanals heißt seit 2026-11-28 `nutzer` (vorher `kushim`). Claude Code beschriftet Nachrichten aus dem Channel mit diesem Namen; im Claude-Fenster steht dein gesprochener Satz deshalb als „nutzer: …“. kushim selbst und Claudes Rolle heißen weiter kushim. Die Werkzeuge heißen `mcp__nutzer__sprich`, `mcp__nutzer__zeige` und `mcp__nutzer__entwickle`, gestartet wird mit `--dangerously-load-development-channels server:nutzer`. **Beim ersten Start nach der Umbenennung fragt Claude Code erneut nach der Bestätigung des Entwicklungs-Channels** (jetzt `server:nutzer`); einmal bestätigen. `run/kushim-mcp.json` schreibt kushim bei jedem Start neu, der alte Name bleibt dort nicht stehen.
 
 ## Fehlerbehebung
 
