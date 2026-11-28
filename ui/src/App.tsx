@@ -11,7 +11,8 @@ import { MicTuning } from "./components/MicTuning";
 import { parseSystem, type SysData } from "./components/SystemPanel";
 import { ViewCard, ViewTabs } from "./components/stage/ViewCard";
 import { ART_LABEL, hasSystem, parseItem, type View as StageView } from "./lib/stage";
-import { mergeEntries, parseEntry, Transcript, type Entry } from "./components/Transcript";
+import { mergeEntries, parseEntry, Transcript, youText, type Entry } from "./components/Transcript";
+import { YouLine } from "./components/YouLine";
 import { IconHome, IconMemory, IconOverview, IconShield } from "./components/Icons";
 import { HaltedBanner, KillButton } from "./components/KillButton";
 import { ApiClient, type Credentials } from "./lib/api";
@@ -117,6 +118,7 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
   const stageSeq = useRef(0);
   const lastRev = useRef(0);                                  // höchste Änderungsnummer (rev) aus transcript.get
   const [rated, setRated] = useState<Record<number, 1 | -1>>({});
+  const lastSpoken = useMemo(() => [...entries].reverse().find((e) => youText(e) !== "") ?? null, [entries]);   // für die Zeile „Du:“
   const client = useRef<ApiClient | null>(null);
   const viewRef = useRef<HTMLElement | null>(null);
   const box = useBoxSize(viewRef);
@@ -521,6 +523,7 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
               <div className="stage-core">
                 {!compact && <Core3D state={state} size={shownView ? coreSmall(box) : avatarSize(box)} level={voice.level} />}
                 <p className="line">{stateView.label}</p>
+                <YouLine entry={lastSpoken} />
                 {connected && !voice.active && state === "idle" && (
                   <p className="hint">Der Sprachdienst läuft nicht. Starte ihn mit „kushim talk“.</p>
                 )}

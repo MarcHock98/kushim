@@ -125,6 +125,21 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 }
 @media (prefers-reduced-motion: reduce) { .you-chev { transition: none; } }
 
+/* Zeile „Du: …“ auf dem Startbild: eine Zeile, blendet ein, verblasst nach einer Weile (YouLine.tsx) */
+.you-line { display: flex; align-items: baseline; gap: var(--s-2); min-width: 0; max-width: 100%; margin: 0; font-size: var(--fs-md); color: var(--text); }
+.you-line-label { flex: none; color: var(--amber); font-family: var(--font-mono); font-size: var(--fs-xs); }
+.you-line-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.you-line.is-in { animation: you-line-in 250ms var(--ease) both; }
+.you-line.is-out { animation: you-line-out 400ms var(--ease) both; }
+@keyframes you-line-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes you-line-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .you-line.is-in { animation: you-line-fade-in 250ms linear both; }
+  .you-line.is-out { animation: you-line-fade-out 400ms linear both; }
+}
+@keyframes you-line-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes you-line-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
 /* Claude */
 .claude { width: 100%; display: grid; gap: var(--s-3); }
 .claude h2 { margin: 0; font-size: var(--fs-lg); }
