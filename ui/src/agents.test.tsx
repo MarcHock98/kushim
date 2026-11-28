@@ -404,3 +404,164 @@ describe("Agenten in der App", () => {
     for (const s of store) expect(s).not.toHaveBeenCalled();
   });
 });
+
+
+// ----- Ergänzt vom Test-Manager: Abbau, kaputte Antworten, viele und alte Einträge, Fehlerzustände, Zeitgeber -----
+
+describe("Abfrage (useAgents): Grenzen", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+
+  it("Abbau während einer offenen Abfrage: keine neue Abfrage, kein Zeitgeber, kein neuer Zustand", async () => {
+    let resolve: (r: ApiReply) => void = () => {};
+    const call = vi.fn((_type: string, _data?: Record<string, unknown>) => new Promise<ApiReply>((r) => { resolve = r; }));
+    const ref = { current: { call } as unknown as ApiClient };
+    const { result, unmount } = renderHook(() => useAgents(ref, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(call).toHaveBeenCalledTimes(1);
+    unmount();
+    await act(async () => {
+      resolve({ ok: true, agents: [agentEntry({ id: "a", rev: 1 })], last: 1 });
+      await vi.advanceTimersByTimeAsync(AGENTS_IDLE_MS * 3);
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(result.current.agents).toEqual([]);
+  });
+
+  it("wird die Abfrage abgeschaltet (Sprachdienst weg), endet sie ohne Zeitgeber und beginnt beim Einschalten wieder", async () => {
+    const call = vi.fn(async (_type: string, _data?: Record<string, unknown>): Promise<ApiReply> => ({ ok: true, agents: [], last: 0 }));
+    const ref = { current: { call } as unknown as ApiClient };
+    const { rerender } = renderHook(({ on }) => useAgents(ref, on), { initialProps: { on: true } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(call).toHaveBeenCalledTimes(1);
+    rerender({ on: false });
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_IDLE_MS * 4); });
+    expect(call).toHaveBeenCalledTimes(1);
+    rerender({ on: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it("kaputte Antworten ändern nichts: keine Einträge, since bleibt, die Abfrage läuft weiter", async () => {
+    const replies: (ApiReply | undefined)[] = [
+      { ok: true, agents: "viele", last: 5 } as unknown as ApiReply,
+      { ok: true, agents: [null, "x", { id: "", rev: 1 }, { id: "a", rev: -1 }, { id: "b", rev: 1.5 }], last: "9" } as unknown as ApiReply,
+      { ok: true } as ApiReply,
+      { ok: true, agents: [], last: Number.NaN } as unknown as ApiReply,
+      undefined,
+    ];
+    const call = vi.fn(async (_type: string, _data?: Record<string, unknown>) => replies.shift() ?? ({ ok: true, agents: [], last: 0 } as ApiReply));
+    const ref = { current: { call } as unknown as ApiClient };
+    const { result } = renderHook(() => useAgents(ref, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_IDLE_MS * 5 + 10); });
+    expect(call.mock.calls.length).toBeGreaterThanOrEqual(6);
+    expect(call.mock.calls.every(([, d]) => (d as { since: number }).since === 0)).toBe(true);
+    expect(result.current.agents).toEqual([]);
+    expect(result.current.supported).toBe(true);
+  });
+
+  it("since sinkt nie: die höchste rev aus Einträgen und last zählt", async () => {
+    const replies: ApiReply[] = [
+      { ok: true, agents: [agentEntry({ id: "a", rev: 7 })], last: 3 },
+      { ok: true, agents: [], last: 12 },
+      { ok: true, agents: [agentEntry({ id: "a", rev: 4, status: "fertig" })], last: 4 },
+    ];
+    const call = vi.fn(async (_type: string, _data?: Record<string, unknown>) => replies.shift() ?? ({ ok: true, agents: [], last: 12 } as ApiReply));
+    const ref = { current: { call } as unknown as ApiClient };
+    const { result } = renderHook(() => useAgents(ref, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
+    expect(call.mock.calls.map(([, d]) => (d as { since: number }).since)).toEqual([0, 7, 12, 12]);
+    expect(result.current.agents.map((a) => [a.id, a.rev, a.status])).toEqual([["a", 7, "laeuft"]]);   // ältere rev ersetzt nicht
+  });
+});
+
+describe("Viele, alte und fehlerhafte Einträge", () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 10, 28, 14, 0, 0)); });
+
+  it("mergeAgents: über 100 fallen nur die ältesten beendeten weg, laufende nie", () => {
+    const t = Date.now() / 1000;
+    const running = Array.from({ length: 30 }, (_, i) => agent({ id: `r${i}`, rev: i + 1, start_ts: t - 9000 + i }));
+    const done = Array.from({ length: 90 }, (_, i) => agent({ id: `d${i}`, rev: 100 + i, status: "fertig", start_ts: t - 5000 + i, ende_ts: t - 4000 }));
+    const list = mergeAgents([], [...running, ...done]);
+    expect(list).toHaveLength(100);
+    expect(list.filter((a) => a.status === "laeuft")).toHaveLength(30);
+    const kept = new Set(list.map((a) => a.id));
+    expect(Array.from({ length: 20 }, (_, i) => kept.has(`d${i}`)).every((x) => !x)).toBe(true);   // die 20 ältesten beendeten
+    expect(kept.has("d20") && kept.has("d89")).toBe(true);
+    expect(list.map((a) => a.start_ts)).toEqual([...list.map((a) => a.start_ts)].sort((x, y) => (y ?? 0) - (x ?? 0)));
+  });
+
+  it("Übersicht mit nur alten Einträgen: feste Dauer, kein Takt; unbekannter Status und fehlende Zeiten als Wort", () => {
+    const t = Date.now() / 1000 - 86_400;
+    const list = mergeAgents([], [
+      agent({ id: "a", rev: 1, aufgabe: "Gestern", status: "fertig", start_ts: t, ende_ts: t + 125 }),
+      parseAgent({ id: "b", rev: 2, aufgabe: "", typ: "", modell: "", status: "verschollen", start_ts: null, ende_ts: null })!,
+    ]);
+    render(<AgentsPanel agents={list} />);
+    const items = within(screen.getByRole("list", { name: "Agenten" })).getAllByRole("listitem");
+    expect(items[0].querySelector(".agent-meta")!.textContent).toContain("Dauer 2:05");
+    expect(items[1].querySelector(".agent-chip")!.textContent).toBe("unbekannt");
+    expect(items[1].querySelector(".agent-chip svg")).not.toBeNull();
+    expect(items[1].querySelector(".agent-task")!.textContent).toBe("ohne Beschreibung");
+    expect(items[1].querySelector(".agent-meta")!.textContent).toBe("Typ unbekannt · Modell unbekannt · Start unbekannt · Dauer unbekannt");
+    expect(screen.getByText("2 gesamt")).toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => { vi.advanceTimersByTime(3_600_000); });
+    expect(items[0].querySelector(".agent-meta")!.textContent).toContain("Dauer 2:05");
+  });
+
+  it("Startbild: „abgebrochen“ und unbekannter Status nach einem laufenden zeigen das Wort und verschwinden nach der Frist", () => {
+    const a = agent({ id: "a", rev: 1, aufgabe: "Eins" });
+    const b = agent({ id: "b", rev: 1, aufgabe: "Zwei" });
+    const { rerender } = render(<AgentLines agents={[a, b]} />);
+    const ended = [{ ...a, rev: 2, status: "abgebrochen" as const, ende_ts: Date.now() / 1000 }, { ...b, rev: 2, status: "unbekannt" as const }];
+    rerender(<AgentLines agents={ended} />);
+    const texts = () => Array.from(document.querySelectorAll(".agent-line")).map((l) => l.textContent);
+    expect(texts()).toEqual(expect.arrayContaining(["Einsabgebrochen", "Zweiunbekannt"]));
+    expect(screen.getByRole("status").textContent).toBe("");
+    act(() => { vi.advanceTimersByTime(AGENT_DONE_MS / 2); });
+    rerender(<AgentLines agents={ended.map((x) => ({ ...x, rev: 3 }))} />);              // neuer Stand verlängert die Frist nicht
+    act(() => { vi.advanceTimersByTime(AGENT_DONE_MS / 2); });
+    expect(texts()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("Startbild: nur alte, nie laufend gesehene Einträge: keine Zeile und kein Zeitgeber", () => {
+    const t = Date.now() / 1000;
+    render(<AgentLines agents={[1, 2, 3].map((i) => agent({ id: `x${i}`, rev: i, status: i === 2 ? "fehler" : "fertig", start_ts: t - 600, ende_ts: t - 500 }))} />);
+    expect(document.querySelectorAll(".agent-line")).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("leere und sehr lange Aufgaben: Ersatztext, Länge begrenzt, Zeile bleibt eine Zeile", () => {
+    const long = parseAgent(agentEntry({ id: "l", rev: 1, aufgabe: "Wort ".repeat(400) + "\n\n" + "x".repeat(400) }))!;
+    const empty = parseAgent(agentEntry({ id: "e", rev: 1, aufgabe: "\u0000​‮" }))!;
+    expect(Array.from(long.aufgabe).length).toBeLessThanOrEqual(200);
+    expect(long.aufgabe).not.toMatch(/[\n\r\t]/);
+    expect(empty.aufgabe).toBe("");
+    render(<AgentLines agents={[long, empty]} />);
+    const tasks = Array.from(document.querySelectorAll(".agent-line-task")).map((x) => x.textContent);
+    expect(tasks).toContain("ohne Beschreibung");
+    expect(tasks).toContain(long.aufgabe);
+  });
+
+  it("kleines Fenster mit vielen laufenden: nur der Zähler, title höchstens 500 Zeichen", () => {
+    const many = Array.from({ length: 40 }, (_, i) => agent({ id: `m${i}`, rev: i + 1, aufgabe: `Sehr lange Teilaufgabe Nummer ${i} `.repeat(4) }));
+    const { container } = render(<AgentCount agents={[...many, agent({ id: "leer", rev: 99, aufgabe: "" })]} />);
+    expect(container.textContent).toBe("41 Agenten");
+    const title = container.firstElementChild!.getAttribute("title")!;
+    expect(title.length).toBeLessThanOrEqual(500);
+    expect(title.startsWith("41 Agenten laufen: ")).toBe(true);
+    expect(container.querySelectorAll("li, .agent-line")).toHaveLength(0);
+  });
+
+  it("Dauer: nie negativ (Uhr des Rechners hinter der Startzeit), beendet ohne Ende „unbekannt“", () => {
+    expect(durationText({ start_ts: 1000, ende_ts: null, status: "laeuft" }, 900_000)).toBe("0:00");
+    expect(durationText({ start_ts: 1000, ende_ts: 990, status: "fertig" }, 0)).toBe("0:00");
+    expect(durationText({ start_ts: 1000, ende_ts: null, status: "abgebrochen" }, 2_000_000)).toBe("unbekannt");
+  });
+});

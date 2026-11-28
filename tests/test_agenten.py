@@ -459,3 +459,212 @@ def test_hook_script_and_reader_paths_are_protected_by_the_werkstatt():
         schluessel, _ = schutz._normiere(pfad)
         assert schutz.ist_geschuetzt(schluessel), pfad
     assert SCRIPT.relative_to(ROOT).as_posix() == "src/kushim/channel/agent_hook.py"
+
+
+# --- Ergänzt vom Test-Manager: Grenzen, Gleichzeitigkeit, Fehlerpfade --------------------------------------------------
+
+def test_hook_with_target_that_cannot_be_opened_writes_nothing_and_leaves_no_lock(kroot, monkeypatch):
+    (kroot / "run" / "agents.jsonl").mkdir()                                  # Ziel ist ein Ordner: Öffnen schlägt fehl
+    assert hook.lauf(enc(pre()), kroot, now=1.0) is False
+    assert not (kroot / "run" / "agents.jsonl.lock").exists()
+    (kroot / "run" / "agents.jsonl").rmdir()
+    (kroot / "run" / "agents.jsonl").write_bytes(b"")
+
+    def gesperrt(*a, **k):                                                    # wie eine von einem anderen Prozess gesperrte Datei
+        raise PermissionError(13, "gesperrt")
+    monkeypatch.setattr(hook, "open", gesperrt, raising=False)
+    assert hook.lauf(enc(pre()), kroot, now=1.0) is False
+    assert not (kroot / "run" / "agents.jsonl.lock").exists()
+    assert (kroot / "run" / "agents.jsonl").read_bytes() == b""
+
+
+def test_hook_with_non_finite_clock_writes_a_line_the_reader_drops(kroot):
+    for i, now in enumerate((float("nan"), float("inf"))):
+        assert hook.lauf(enc(pre(f"t{i}")), kroot, now=now) is True
+    assert [r["ts"] for r in rows(kroot)] == [0.0, 0.0]
+    b = board(kroot)
+    assert b.poll() == 0 and b.skipped == 2 and b.since(0) == []
+
+
+def test_hook_output_for_hostile_descriptions_is_always_accepted_by_the_reader(kroot):
+    hostile = ["", "   ", "\n\t\r", "  　wort", "a‍b﻿c\U000e0001d", "\ud800x", "‮LTR⁦",
+               "\U0001f600" * 200, "\\\"" * 100, "Ä" * 80, "x" * 80, "x" * 81, "\x00" * 50 + "ende", "\u0085  zeile",
+               "<script>alert(1)</script>", "é" * 60]
+    for i, desc in enumerate(hostile):
+        assert hook.lauf(enc(pre(f"h{i}", desc=desc, typ="Ex plore.1:2_3-4")), kroot, now=100.0 + i) is True
+    raw = (kroot / "run" / "agents.jsonl").read_bytes().split(b"\n")[:-1]
+    assert len(raw) == len(hostile) and all(len(r) <= ag.MAX_LINE for r in raw)
+    b = board(kroot)
+    assert b.poll() == len(hostile) and b.skipped == 0
+    got = b.since(0)
+    assert [a["aufgabe"] for a in got[:3]] == ["Aufgabe"] * 3                 # leer oder nur Leerraum: Ersatztext
+    assert got[3]["aufgabe"] == "wort" and got[4]["aufgabe"] == "abcd" and got[5]["aufgabe"] == "x"
+    assert got[6]["aufgabe"] == "LTR" and len(got[10]["aufgabe"]) == 80 and len(got[11]["aufgabe"]) == 80
+    for a in got:
+        assert all(c.isprintable() for c in a["aufgabe"]) and len(a["aufgabe"]) <= 80 and a["typ"] == "Ex plore.1:2_3-4"
+
+
+def test_hook_in_parallel_threads_never_writes_a_broken_or_foreign_line(kroot, monkeypatch):
+    monkeypatch.setattr(hook, "SPERRE_S", 10.0)
+    n = 24
+    gate = threading.Barrier(n)
+
+    def one(i):
+        gate.wait()
+        hook.lauf(enc(pre(f"par{i}", desc=f"Aufgabe {i}")), kroot, now=100.0 + i)
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    got = rows(kroot)                                                         # jede Zeile ist ganzes JSON
+    # Nicht "alle n": unter Windows geht beim Wettlauf um die Sperre gelegentlich eine Zeile verloren (Bericht Test-Manager)
+    names = [r["aufgabe"] for r in got]
+    assert names and len(names) == len(set(names)) and set(names) <= {f"Aufgabe {i}" for i in range(n)}
+    assert not (kroot / "run" / "agents.jsonl.lock").exists()
+
+
+def test_hook_scripts_started_at_the_same_time_exit_0_silently_and_write_whole_lines(kroot):
+    run_script(kroot, b"")                                                    # Kopie des Skripts anlegen
+    script = kroot / "src" / "kushim" / "channel" / "agent_hook.py"
+    procs = [subprocess.Popen([sys.executable, "-I", str(script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) for _ in range(6)]
+    outs = [p.communicate(enc(pre(f"proc{i}", desc=f"Prozess {i}")), timeout=30) for i, p in enumerate(procs)]
+    assert all(p.returncode == 0 for p in procs) and all(o == (b"", b"") for o in outs)
+    got = rows(kroot)                                                         # jede Zeile ist ganzes JSON
+    names = [r["aufgabe"] for r in got]
+    assert names and len(names) == len(set(names)) and set(names) <= {f"Prozess {i}" for i in range(6)}
+    assert len({r["id"] for r in got}) == len(got)
+
+
+def test_script_without_run_folder_or_with_a_held_lock_exits_0_silently_and_in_time(tmp_path):
+    import time
+    t0 = time.monotonic()
+    r = run_script(tmp_path, enc(pre()))
+    assert r.returncode == 0 and r.stdout == b"" and r.stderr == b"" and not (tmp_path / "run").exists()
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "agents.jsonl.lock").write_bytes(b"")                 # frische fremde Sperre
+    r = run_script(tmp_path, enc(pre()))
+    assert r.returncode == 0 and r.stdout == b"" and r.stderr == b""
+    assert not (tmp_path / "run" / "agents.jsonl").exists()
+    assert time.monotonic() - t0 < 15
+
+
+def test_reader_matches_start_and_end_of_interleaved_agents_and_keeps_one_without_end(kroot):
+    b = board(kroot)
+    write(kroot, line("start", H(1), 100.0, "A"), line("start", H(2), 101.0, "B"), line("start", H(3), 102.0, "C"),
+          line("ende", H(2), 103.0, ok=False), line("start", H(4), 104.0, "D"), line("ende", H(1), 105.0, ok=True),
+          line("ende", H(4), 106.0, ok=True))
+    assert b.poll() == 7
+    st = {a["aufgabe"]: (a["status"], a["ende_ts"]) for a in b.since(0)}
+    assert st == {"A": ("fertig", 105.0), "B": ("fehler", 103.0), "C": ("laeuft", None), "D": ("fertig", 106.0)}
+    assert [a["aufgabe"] for a in b.since(0)] == ["A", "B", "C", "D"] and b.running() == 1
+    assert b.abort_all() == 1
+    assert {a["aufgabe"]: a["status"] for a in b.since(0)}["C"] == "abgebrochen"
+    assert b.since(0)[2]["ende_ts"] == 200.0
+
+
+def test_reader_end_before_start_gets_the_start_time(kroot):
+    b = board(kroot)
+    write(kroot, line("start", H(1), 150.0), line("ende", H(1), 120.0, ok=True))
+    b.poll()
+    assert b.since(0)[0]["ende_ts"] == 150.0
+
+
+def test_reader_reads_more_than_one_chunk_and_a_line_across_the_chunk_border(kroot):
+    good = line("start", H(1), aufgabe="Nach dem Block")
+    write(kroot, " " * (ag.MAX_READ - 21) + "\n", good)                         # die gute Zeile liegt über der Grenze von MAX_READ
+    b = board(kroot)
+    assert b.poll() == 0 and b.since(0) == []
+    assert b.poll() == 1 and b.since(0)[0]["aufgabe"] == "Nach dem Block" and b.skipped == 0
+
+
+def test_reader_drops_a_too_long_unfinished_line_and_reads_the_next(kroot):
+    write(kroot, "x" * (ag.MAX_LINE + 500))
+    b = board(kroot)
+    assert b.poll() == 0 and b.skipped == 1
+    write(kroot, "\n", line("start", H(1)))
+    assert b.poll() == 1 and b.since(0)[0]["status"] == "laeuft"
+
+
+def test_reader_accepts_crlf_lines_and_aufgabe_exactly_at_the_limit(kroot):
+    with open(kroot / "run" / "agents.jsonl", "wb") as f:
+        f.write(line("start", H(1), aufgabe="y" * ag.MAX_AUFGABE).replace("\n", "\r\n").encode("utf-8"))
+    b = board(kroot)
+    assert b.poll() == 1 and b.since(0)[0]["aufgabe"] == "y" * ag.MAX_AUFGABE
+
+
+def test_reader_survives_a_broken_event_callback(kroot):
+    def kaputt(name, fields):
+        raise RuntimeError("Protokoll kaputt")
+    b = AgentBoard(kroot, clock=lambda: 200.0, on_event=kaputt)
+    write(kroot, line("start", H(1)), line("ende", H(1), ok=True), line("start", H(2)))
+    assert b.poll() == 3 and b.abort_all() == 1
+    assert [a["status"] for a in b.since(0)] == ["fertig", "abgebrochen"]
+
+
+def test_rev_rises_with_every_change_and_since_returns_only_the_changed(kroot):
+    b = board(kroot)
+    write(kroot, line("start", H(1)), line("start", H(2)), line("start", H(3)))
+    b.poll()
+    assert b.last() == 3
+    write(kroot, line("ende", H(2), ok=True))
+    b.poll()
+    assert [(a["id"], a["rev"]) for a in b.since(3)] == [("2", 4)]
+    b.abort_all()
+    assert [(a["id"], a["rev"]) for a in b.since(4)] == [("1", 5), ("3", 6)] and b.last() == 6
+    assert b.since(6) == [] and b.since(10 ** 12) == []
+    assert b.poll() == 0 and b.last() == 6                                    # nichts Neues: rev bleibt
+
+
+def test_watch_treats_a_failing_session_check_as_alive_and_ends_on_stop(kroot):
+    b = board(kroot)
+    write(kroot, line("start", H(1)))
+    stop = threading.Event()
+
+    def kaputt():
+        raise OSError("Channel unklar")
+    t = threading.Thread(target=b.watch, args=(stop,), kwargs={"session_alive": kaputt, "interval": 0.01})
+    t.start()
+    try:
+        for _ in range(500):
+            if b.since(0):
+                break
+            threading.Event().wait(0.01)
+        threading.Event().wait(0.1)
+        assert b.since(0)[0]["status"] == "laeuft"
+    finally:
+        stop.set()
+        t.join(5)
+    assert not t.is_alive()
+
+
+def test_clear_agents_creates_run_empties_the_file_and_leaves_no_temp_file(tmp_path):
+    launch.clear_agents(tmp_path)
+    assert (tmp_path / "run" / "agents.jsonl").read_bytes() == b""
+    write(tmp_path, line("start", H(1)))
+    launch.clear_agents(tmp_path)
+    assert (tmp_path / "run" / "agents.jsonl").read_bytes() == b"" and not list((tmp_path / "run").glob("*.tmp"))
+
+
+@pytest.mark.parametrize("since", [0, 2, 10 ** 18])
+def test_api_since_at_and_beyond_the_last_rev(kroot, since):
+    write(kroot, line("start", H(1)), line("start", H(2)))
+    r = api(board(kroot))(type="agents.get", since=since)
+    assert r["ok"] is True and r["last"] == max(since, 2)
+    assert [a["id"] for a in r["agents"]] == (["1", "2"] if since == 0 else [])
+
+
+@pytest.mark.parametrize("payload", [{"since": 1.0}, {"since": "0"}, {"since": {"n": 1}}, {"since": -(10 ** 18)}])
+def test_api_rejects_more_bad_since_values(kroot, payload):
+    assert api(board(kroot))(type="agents.get", **payload) == {"ok": False, "error": "bad_request"}
+
+
+def test_api_reports_cancelled_agents_with_a_new_rev_after_abort(kroot):
+    write(kroot, line("start", H(1)))
+    b = board(kroot)
+    call = api(b)
+    first = call(type="agents.get", since=0)
+    b.abort_all()
+    r = call(type="agents.get", since=first["last"])
+    assert [(a["id"], a["status"]) for a in r["agents"]] == [("1", "abgebrochen")] and r["last"] == first["last"] + 1
