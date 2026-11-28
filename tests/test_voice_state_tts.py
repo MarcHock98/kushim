@@ -39,7 +39,7 @@ def test_old_files_without_the_field_and_stale_files_read_as_off(tmp_path):
     assert statefile.read(tmp_path, now=clock())["tts"] == "off"
     statefile.StatePublisher(tmp_path, clock=clock).tts("ready")
     assert statefile.read(tmp_path, now=clock() + statefile.MAX_AGE + 1) == {
-        "active": False, "state": "idle", "level": 0.0, "wake_count": 0, "wake_last": "", "tts": "off"}
+        "active": False, "state": "idle", "level": 0.0, "wake_count": 0, "wake_last": "", "tts": "off", "rufname": ""}
 
 
 def test_tts_state_survives_phase_updates(tmp_path):

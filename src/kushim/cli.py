@@ -400,6 +400,8 @@ def _api_start(cfg: Config, root, extra=None, level_test=None, tuning=None):
                    audit=store.audit if store else None, claude=ClaudeProbe().get, folders_ok=_folders_ok,
                    load_config=Config.load)
     register_usage(core, root)                         # Verbrauch der kushim-Sitzung (run/usage.json, von der Statuszeile)
+    from .api.name_api import register_name
+    register_name(core, root, Config.load, audit=store.audit if store else None)   # Rufname: nur hier, mit Token und confirm
     from .werkstatt.lauf_api import register_werkstatt_lauf
     register_werkstatt_lauf(core, root)                # Werkstatt: Stand anzeigen, abbrechen (startet nichts)
     from .api.safety_view import register_safety_view
@@ -649,6 +651,9 @@ def _main(argv: list[str] | None = None) -> int:
         marks = {"done": "[ok]      ", "skipped": "[übersprungen] ", "open": "[offen]   "}
         for s in steps:
             print(f"{marks[s.status]}{s.title}: {s.detail}")
+        from .config import effective_name
+        print(f"Rufname: {effective_name(cfg)}" + ("" if cfg.assistent_name else " (Standard)")
+              + (f"  [Hinweis] {cfg.assistent_name_note}" if cfg.assistent_name_note else ""))
         for note in setup_status.restricted_notes(steps):
             print("Eingeschränkt:", note)
         if setup_status.first_start(steps):
@@ -662,6 +667,9 @@ def _main(argv: list[str] | None = None) -> int:
                                  lambda exe: claude_base.auth_status(exe).logged_in, claude_base.MIN_VERSION)
         for c in results:
             print(("[ok]    " if c.ok else "[FEHLT] ") + c.name + ("" if c.ok else f"  -> {c.hint}"))
+        from .config import effective_name
+        print(f"[Hinweis] {cfg.assistent_name_note}" if cfg.assistent_name_note
+              else f"[ok]    Rufname: {effective_name(cfg)}")      # nur Anzeige, ändert das Ergebnis nicht
         return 0 if all(c.ok for c in results) else 1
     if args.cmd == "voice":
         from .voice import audio
@@ -740,7 +748,8 @@ def _main(argv: list[str] | None = None) -> int:
                                                   on_note=note,
                                                   wake_names=[w.name for w in wcfg.enabled()],
                                                   whisper_device=plan.whisper_device,
-                                                  whisper_index=plan.whisper_index)
+                                                  whisper_index=plan.whisper_index,
+                                                  rufname=cfg.assistent_name)       # "" = kushim (wie bisher)
             tts = getattr(pipeline, "tts", None)
             _werk_bridge = getattr(getattr(pipeline, "chat", None), "bridge", None)
             if _werk_bridge is not None and hasattr(_werk_bridge, "on_kill") and isinstance(getattr(kill, "actions", None), list):
@@ -789,7 +798,9 @@ def _main(argv: list[str] | None = None) -> int:
             from .voice import statefile
             from .voice.levels import LevelTest
             from .voice.transcript import Transcript, track_unspoken
-            publisher = statefile.StatePublisher(root, pending=tasks.pending_approvals)
+            from .config import effective_name
+            publisher = statefile.StatePublisher(root, pending=tasks.pending_approvals,
+                                                 rufname_loaded=effective_name(cfg))      # Feld `rufname` in voice-state.json
             if tts is not None:                           # Feld `tts` in voice-state.json: loading|ready|cpu|failed|off
                 tts.on_state = publisher.tts
                 publisher.tts(tts.state)

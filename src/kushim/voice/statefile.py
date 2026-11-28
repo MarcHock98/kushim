@@ -8,6 +8,8 @@ Der Leser vertraut der Datei nicht: unbekannte Zustände, falsche Typen oder alt
 Zähler oder Name ergibt 0 bzw. "" (alte Dateien ohne diese Felder bleiben gültig).
 Feld `tts`: Zustand der Sprachausgabe (loading | ready | cpu | failed | off), für einen Chip der Oberfläche. Fehlt es oder ist es
 ungültig, gilt "off".
+Feld `rufname`: der Rufname, den der laufende Sprachdienst beim Start geladen hat (nur ein Wort aus 3 bis 12 Buchstaben A-Z,
+wie `rufname.check`). Fehlt es oder ist es ungültig, gilt "" (Oberfläche: Neustart nötig, wenn er vom gespeicherten abweicht).
 """
 from __future__ import annotations
 
@@ -29,6 +31,12 @@ ALARM_SECONDS = 6.0                # so lange bleibt "alarm" nach einer abgelehn
 MAX_FILE_BYTES = 4096              # die Datei ist winzig; Größeres liest der Leser gar nicht erst
 MAX_WAKE_COUNT = 10 ** 9
 WAKE_NAME = re.compile(r"^[a-z0-9äöüß][a-z0-9äöüß ._-]{0,39}$")     # Name eines Wake Words (kws oder openWakeWord)
+RUFNAME = re.compile(r"^[A-Za-z]{3,12}$")                         # geladener Rufname (Form von rufname.check)
+
+
+def rufname(raw: object) -> str:
+    """Rufname für Datei und Anzeige: genau ein Wort aus 3 bis 12 Buchstaben A-Z, sonst "" (nichts wird umgedeutet)."""
+    return raw if isinstance(raw, str) and RUFNAME.fullmatch(raw) else ""
 
 
 def wake_name(raw: object) -> str:
@@ -41,7 +49,7 @@ def wake_name(raw: object) -> str:
 
 class StatePublisher:
     def __init__(self, root: Path, pending: Callable[[], int] = lambda: 0,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, rufname_loaded: str = ""):
         self._path = root / FILE
         self._pending = pending
         self._clock = clock
@@ -53,6 +61,7 @@ class StatePublisher:
         self._wake_count = 0
         self._wake_last = ""
         self._tts = "off"
+        self._rufname = rufname(rufname_loaded)      # beim Start geladener Rufname (ändert sich bis zum Neustart nicht)
         self._closed = False                         # nach clear(): nie wieder schreiben (sonst frisches Lebenszeichen)
         self._lock = threading.Lock()                # Sprach-Schleife und Antwort-Thread schreiben dieselbe Datei
 
@@ -101,7 +110,8 @@ class StatePublisher:
             now = self._clock()
             level = round(min(1.0, max(0.0, float(level))), 3)
             data = {"state": state, "level": level, "ts": now,
-                    "wake_count": self._wake_count, "wake_last": self._wake_last, "tts": self._tts}
+                    "wake_count": self._wake_count, "wake_last": self._wake_last, "tts": self._tts,
+                    "rufname": self._rufname}
             tmp = self._path.with_suffix(".tmp")
             try:
                 self._path.parent.mkdir(exist_ok=True)
@@ -138,8 +148,8 @@ def _tts(value: object) -> str:
 
 
 def read(root: Path, now: float | None = None) -> dict:
-    """{"active", "state", "level", "wake_count", "wake_last", "tts"}; bei Fehlern oder alter Datei inaktiv."""
-    off = {"active": False, "state": "idle", "level": 0.0, "wake_count": 0, "wake_last": "", "tts": "off"}
+    """{"active", "state", "level", "wake_count", "wake_last", "tts", "rufname"}; bei Fehlern oder alter Datei inaktiv."""
+    off = {"active": False, "state": "idle", "level": 0.0, "wake_count": 0, "wake_last": "", "tts": "off", "rufname": ""}
     try:
         with open(root / FILE, "rb") as f:
             raw = f.read(MAX_FILE_BYTES + 1)
@@ -155,7 +165,7 @@ def read(root: Path, now: float | None = None) -> dict:
             return off
         return {"active": True, "state": state, "level": min(1.0, max(0.0, float(level))),
                 "wake_count": _wake_count(data.get("wake_count", 0)), "wake_last": _wake_last(data.get("wake_last", "")),
-                "tts": _tts(data.get("tts", "off"))}
+                "tts": _tts(data.get("tts", "off")), "rufname": rufname(data.get("rufname", ""))}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return off
 

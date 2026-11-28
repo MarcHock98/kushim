@@ -11,6 +11,12 @@ location = "local:~/kushim-vault"
 target = ""
 keep = 10
 
+[assistent]
+# Rufname von kushim (ein Wort, 3 bis 12 Buchstaben A-Z). Leer = "kushim". Ändern nur über die Oberfläche
+# (Name und Wake Words): dort werden auch die Wake Words angepasst. Notaus und Schutzprüfungen gelten mit
+# "kushim" und mit dem Rufnamen. Gilt ab dem nächsten Start.
+name = ""
+
 # Wake Words stehen zentral in wakewords.toml (Vorlage: wakewords.example.toml), nicht hier.
 
 [gpu]
