@@ -359,7 +359,7 @@ def build_live(root: Path, out_device: int | None, in_device: int | None = None,
         audio.play_wav(wav, out_device)
     mic = audio.Mic(in_device)
     tasks = tasks if tasks is not None else TaskRegistry()
-    bridge = Bridge(root)
+    bridge = Bridge(root, name=rufname)         # Imitationsprüfung der Brücke mit dem Rufnamen ("" = kushim)
     pipeline = Pipeline(stt, ClaudeChat(bridge, tasks), speaker, dialog, kill, commands=commands,
                         wake_names=tuple(wake_names), tasks=tasks, rufname=rufname)
     pipeline.tts = worker

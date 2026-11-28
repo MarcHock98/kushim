@@ -377,8 +377,10 @@ def test_build_live_passes_the_name(monkeypatch, tmp_path, device):
     monkeypatch.setattr(audio, "stop_playback", lambda: None)
     p, *_ = talk.build_live(tmp_path, None, None, whisper_device=device, rufname="Nova")
     assert hints == ["Nova, " + VOCAB_HINT] and p.rufname == "Nova" and p.speaker.rufname == "Nova"
+    assert p.chat.bridge.name == "Nova"                 # die Brücke prüft Imitation mit dem Rufnamen
     p2, *_ = talk.build_live(tmp_path, None, None, whisper_device=device)
     assert hints[1] == VOCAB_HINT and p2.rufname == "" and p2.speaker.rufname == ""
+    assert p2.chat.bridge.name == "kushim"
 
 
 # --- Pipeline: Notaus und Abschalten mit dem Namen ---------------------------------------------------------------------
