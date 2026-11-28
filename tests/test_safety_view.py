@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 from kushim.api.protocol import ApiCore, new_token
 from kushim.api.safety_view import DETAIL_CHARS, backup_age_days, register_safety_view
+from kushim.config import Config, LiveConfig
 from kushim.memory.local import LocalStore
+from kushim.miro import MIRO_INVALID
 from kushim.safety import killswitch
 
 TOKEN = new_token()
@@ -80,6 +82,49 @@ def test_backup_age(tmp_path):
     snap.mkdir()
     now = snap.stat().st_mtime + 3 * 86400
     assert backup_age_days(str(tmp_path), now) == 3.0
+
+
+def test_miro_off_by_default_and_for_old_config_objects(tmp_path):
+    assert call(make(tmp_path))["miro"] == {"aktiv": False, "hinweis": ""}       # Konfiguration ohne Miro-Felder: aus
+
+
+def test_miro_on_only_with_real_true(tmp_path):
+    assert call(make(tmp_path, cfg(miro_aktiv=True, miro_note="")))["miro"] == {"aktiv": True, "hinweis": ""}
+    for raw in ("true", 1, "ja", None):
+        assert call(make(tmp_path, cfg(miro_aktiv=raw, miro_note="")))["miro"]["aktiv"] is False
+
+
+def test_miro_note_only_text(tmp_path):
+    r = call(make(tmp_path, cfg(miro_aktiv=False, miro_note=MIRO_INVALID)))
+    assert r["miro"] == {"aktiv": False, "hinweis": MIRO_INVALID}
+    assert call(make(tmp_path, cfg(miro_aktiv=False, miro_note=["x"])))["miro"]["hinweis"] == ""
+
+
+def _live_from(tmp_path, text):
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
+    return LiveConfig(ttl=0, loader=lambda: Config.load(path))
+
+
+def test_miro_from_fresh_config_file(tmp_path):
+    core = ApiCore(TOKEN)
+    path = tmp_path / "config.toml"
+    path.write_text("[miro]\naktiv = true\n", encoding="utf-8")
+    register_safety_view(core, LiveConfig(ttl=0, loader=lambda: Config.load(path)), tmp_path)
+    assert call(core)["miro"] == {"aktiv": True, "hinweis": ""}
+    path.write_text("[miro]\naktiv = false\n", encoding="utf-8")               # gelesen wie beim nächsten Start: frisch
+    assert call(core)["miro"] == {"aktiv": False, "hinweis": ""}
+    path.write_text('[miro]\naktiv = "true"\n', encoding="utf-8")
+    assert call(core)["miro"] == {"aktiv": False, "hinweis": MIRO_INVALID}
+    path.write_text("", encoding="utf-8")
+    assert call(core)["miro"] == {"aktiv": False, "hinweis": ""}
+
+
+def test_miro_field_has_only_two_keys_and_no_paths(tmp_path):
+    core = ApiCore(TOKEN)
+    register_safety_view(core, _live_from(tmp_path, "[miro]\naktiv = true\n"), tmp_path)
+    r = call(core)
+    assert set(r["miro"]) == {"aktiv", "hinweis"} and str(tmp_path) not in json.dumps(r)
 
 
 def test_needs_token(tmp_path):

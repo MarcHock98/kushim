@@ -6,7 +6,7 @@ import { Core3D } from "./components/Core3D";
 import { FolderPanel } from "./components/FolderPanel";
 import { Dashboard, type DashData } from "./components/Dashboard";
 import { MemoryPanel } from "./components/MemoryPanel";
-import { SecurityPanel, type Overview } from "./components/SecurityPanel";
+import { MIRO_AN_TEXT, parseMiro, SecurityPanel, type Overview } from "./components/SecurityPanel";
 import { MicTuning } from "./components/MicTuning";
 import { parseSystem, type SysData } from "./components/SystemPanel";
 import { ViewCard, ViewTabs } from "./components/stage/ViewCard";
@@ -464,6 +464,7 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
   const shownView = views.find((v) => v.id === shown) ?? null;
   const state = resolveState({ connected, killActive: kill, backendState: pending.length > 0 ? "asking" : voice.active ? voice.state : undefined });
   const stateView = STATE_VIEW[state];
+  const miroOn = parseMiro(overview)?.aktiv === true;       // Plakette „Miro an“: nur lesen, aus safety.overview (fehlt: keine)
   const stateText = stateLabel(state, rufname.shownHint);
   // P7 Stufe 2: eine Karte zur Zeit, nie gleichzeitig mit einer Freigabe von Claude (die hat Vorrang, Claude wartet darauf)
   const asking = pending.length > 0 && state === "asking";
@@ -504,6 +505,7 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
         <img className="logo" src="/kushim.png" alt="" width={28} height={28} />
         <span className="brand">{rufname.shown}</span>
         <span className="label brand-sub">Sprachassistent</span>
+        {connected && miroOn && <span className="miro-chip" title={`Miro ${MIRO_AN_TEXT}`}>Miro an</span>}
         <span className="status" aria-live={stateView.live} title={stateText}>{stateText}</span>
         {voice.active && voice.tts && <VoiceChip tts={voice.tts} />}
         {canFull && (
