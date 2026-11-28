@@ -17,8 +17,10 @@ Oberste Regel: Schäden jeder Art sind verboten. **Sprachdaten verlassen nie den
    anderes entscheidet.
 3. Downloads (Modelle, Pakete) nur bei der Installation, aus offiziellen Quellen, mit Prüfsumme.
 4. **Entschieden (2026-10-26):** Claude Code mit Anthropics Modellen ist die einzige KI. Kein lokales Modell (kein Ollama o. ä.).
-   Alles andere in kushim ist nur Weitergabe (Stimme → Text → Claude Code → Text → Stimme). Einzige Verbindung nach außen ist
-   die von Claude Code selbst zu Anthropic (Befehlstext und was Claude für die Aufgabe liest).
+   Alles andere in kushim ist nur Weitergabe (Stimme → Text → Claude Code → Text → Stimme). Einzige Verbindungen nach außen
+   sind die von Claude Code selbst: zu Anthropic (Befehlstext und was Claude für die Aufgabe liest) und, nur mit
+   `config.toml [miro] aktiv = true` (Nutzerentscheidung 2026-11-28), zu Miros offiziellem MCP-Server `https://mcp.miro.com/`
+   (Lesen ohne Rückfrage, Ändern mit Freigabe, Teilen und Rechte gesperrt). kushims eigener Code verbindet sich nie mit Miro.
 
 Arbeitsweise: immer nur einen Schritt, danach Tests (`pytest`), Sicherheitsprüfung (`kushim-safety-review`), Commit. Schritte mit
 **(Nutzer)** kann nur der Nutzer erledigen (Mikrofon, echte Stimme, Entscheidung).

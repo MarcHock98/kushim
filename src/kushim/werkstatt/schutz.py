@@ -93,6 +93,8 @@ GESCHUETZTE_DATEIEN = frozenset({
     "src/kushim/rufname.py", "tests/test_rufname.py", "src/kushim/api/name_api.py", "tests/test_channel_rufname.py",
     # Miro-Zugang: Erlaubt- und Sperrliste, MCP-Eintrag und Anweisungen prüfen diese Tests (2026-11-29)
     "tests/test_miro.py",
+    # Schalter [miro] aktiv (Sicherheitsprüfung Miro-Kern, 2026-11-29)
+    "src/kushim/miro.py",
 })
 # Wurzelordner, unter denen Python-Dateien liegen dürfen; anderswo (Repo-Wurzel, direkt unter src/, andere Pakete unter
 # src/) verdecken sie Module oder werden beim Start geladen (Nachprüfung M2).

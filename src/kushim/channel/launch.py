@@ -24,7 +24,9 @@ an Claude Code 2.1.329 nachgewiesen (am Matcher lief der Aufruf trotz Fehler dur
 `agent_id` trägt (Aufruf aus einem Unter-Agenten) oder nicht lesbar ist; nur im Hauptfaden endet er still mit 0. Vor dem Start
 prüft `kanal_hook_selbsttest` das am echten Prozess; schlägt das fehl, startet die Sitzung nicht (`HookFehler`). Ebenso nicht,
 wenn eine Quelle (`einstellungs_quellen`: Nutzer, Projekt, verwaltete Dateien, `managed-settings.d`, Registry) `disableAllHooks`
-auf true setzt, oder eine verwaltete Quelle `allowManagedHooksOnly` (`pruefe_hook_einstellungen`); `claude_env` lässt die
+auf true setzt, oder eine verwaltete Quelle `allowManagedHooksOnly` (`pruefe_hook_einstellungen`); mit Miro auch nicht, wenn
+eine Quelle in `permissions.allow` ein Miro-Werkzeug außerhalb von MIRO_READ_TOOLS freigibt (`pruefe_miro_erlaubnisse`), und
+die Einstellungsdatei sperrt dann zusätzlich MIRO_DENY_TOOLS in `permissions.deny`; `claude_env` lässt die
 Variablen ENV_OHNE weg (`CLAUDE_CODE_SIMPLE` und weitere, die Hooks abschalten). Der Kanal-Hook hat eine eigene Zeitgrenze
 (KANAL_HOOK_TIMEOUT_S, 30 s).
 """
@@ -81,21 +83,27 @@ ALLOWED_TOOLS = (f"mcp__{SERVER_NAME}__sprich", f"mcp__{SERVER_NAME}__zeige", f"
 MIRO_SERVER = "miro"
 MIRO_MCP_URL = "https://mcp.miro.com/"
 # Lesen ohne Rückfrage (`--allowedTools`). Volle Namen, kein Platzhalter, nie das blanke `mcp__miro` (das gäbe alles frei).
+# Nicht hier, also mit Rückfrage (Sicherheitsprüfung 2026-11-29): canvas_load_format_skill und
+# canvas_get_canvas_composer_skill (liefern Anleitungstext vom Server), content_item_list_roles (Personen und Mailadressen),
+# board_show (Wirkung unklar).
 MIRO_READ_TOOLS = (
-    "mcp__miro__canvas_read_as_svg", "mcp__miro__canvas_search", "mcp__miro__canvas_get_canvas_composer_skill",
-    "mcp__miro__canvas_load_format_skill", "mcp__miro__content_search", "mcp__miro__board_search_boards",
-    "mcp__miro__board_show", "mcp__miro__board_get_space", "mcp__miro__content_item_list_roles", "mcp__miro__space_list",
+    "mcp__miro__canvas_read_as_svg", "mcp__miro__canvas_search", "mcp__miro__content_search",
+    "mcp__miro__board_search_boards", "mcp__miro__board_get_space", "mcp__miro__space_list",
     "mcp__miro__space_list_boards", "mcp__miro__space_list_children", "mcp__miro__blog_post_list",
     "mcp__miro__table_get_latest_update_history", "mcp__miro__comment_list_comments", "mcp__miro__image_get_data",
     "mcp__miro__user_who_am_i", "mcp__miro__get_brand_context",
 )
 # Gesperrt (`--disallowedTools`, blanke Namen: das Werkzeug fehlt ganz im Angebot, auch für Unter-Agenten; nie, auch nicht
 # mit Freigabe): Teilen, Rechte, Verschieben in ein anderes Team, Import von Adressen, Rundsendung, Rückmeldung an Miro, Upload-Adressen.
+# Dazu (Sicherheitsprüfung 2026-11-29): image_create (Miros Server ruft dafür fremde Adressen ab), image_get_url (gibt
+# Download-Adressen heraus), blog_post_create und blog_post_update (Veröffentlichen).
+# Zusätzlich stehen dieselben Namen in `permissions.deny` der Einstellungsdatei der Sitzung (`hook_settings`, zweite Sicherung).
 MIRO_DENY_TOOLS = (
     "mcp__miro__board_share", "mcp__miro__space_share", "mcp__miro__board_role_update", "mcp__miro__space_role_update",
     "mcp__miro__board_move_to_team", "mcp__miro__import-claude-design-from-url", "mcp__miro__import-claude-board-from-url",
     "mcp__miro__create_boardcast", "mcp__miro__record_ui_feedback", "mcp__miro__image_get_upload_url",
     "mcp__miro__canvas_get_html_upload_url",
+    "mcp__miro__image_create", "mcp__miro__image_get_url", "mcp__miro__blog_post_create", "mcp__miro__blog_post_update",
 )
 # Rücknehmbare Änderungen, für eine spätere Freigabe per Stimme vorgesehen. Heute fragen sie wie alles Übrige über die
 # normale Freigabe von Claude Code (weder erlaubt noch gesperrt). Was weder erlaubt noch gesperrt ist, fragt immer,
@@ -194,18 +202,20 @@ def deny_regeln(root: Path, folder: Path | None = None, kanal_code: bool = False
 
 
 def hook_settings(python: str = sys.executable, script: Path = AGENT_HOOK, kanal: Path = KANAL_HOOK,
-                  root: Path = KUSHIM_ROOT, folder: Path | None = None, kanal_code: bool = False) -> dict[str, Any]:
+                  root: Path = KUSHIM_ROOT, folder: Path | None = None, kanal_code: bool = False,
+                  miro: bool = False) -> dict[str, Any]:
     """Genau die Schlüssel `hooks`, `permissions` (nur `deny`) und `disableClaudeAiConnectors` (true). Kein `allow`, kein
     `ask`, kein `defaultMode`: die Datei kann nichts freigeben, nur verbieten. Hooks: absoluter Pfad zu Python und zum Skript,
     `-I`, keine Shell (Exec-Form mit `args`). Der Agenten-Hook gibt nie Text aus und endet immer mit 0; der Kanal-Hook
     (`PreToolUse`, matcher KANAL_MATCHER, `onFailure: block` am Hook selbst) gibt nie stdout aus und endet mit 0 (Hauptfaden) oder 2
-    (gesperrt). deny-Regeln: `deny_regeln(root, folder, kanal_code)`."""
+    (gesperrt). deny-Regeln: `deny_regeln(root, folder, kanal_code)`; mit `miro` (nur ein echtes True) dahinter zusätzlich die
+    Namen aus MIRO_DENY_TOOLS als blanke Namen (zweite Sicherung neben `--disallowedTools`). Ohne Miro zeichengleich wie vorher."""
     hooks: dict[str, Any] = {event: [{"matcher": AGENT_MATCHER, "hooks": [_hook_entry(python, script)]}]
                              for event in AGENT_HOOK_EVENTS}
     hooks["PreToolUse"].append({"matcher": KANAL_MATCHER,        # onFailure gehört an den Hook (am Matcher wirkungslos)
                                 "hooks": [{**_hook_entry(python, kanal, KANAL_HOOK_TIMEOUT_S), "onFailure": "block"}]})
-    return {"hooks": hooks, "permissions": {"deny": deny_regeln(root, folder, kanal_code)},
-            "disableClaudeAiConnectors": True}
+    deny = deny_regeln(root, folder, kanal_code) + (list(MIRO_DENY_TOOLS) if miro is True else [])
+    return {"hooks": hooks, "permissions": {"deny": deny}, "disableClaudeAiConnectors": True}
 
 
 # Mit `disableAllHooks` (jede Quelle) oder `allowManagedHooksOnly` (nur aus verwalteten Quellen wirksam) würde Claude Code
@@ -323,6 +333,57 @@ def pruefe_hook_einstellungen(quellen: Iterable[Quelle | Path]) -> None:
                          f"Entferne den Eintrag oder setze ihn auf false")
 
 
+class MiroErlaubnisFehler(HookFehler):
+    """Eine Einstellungsquelle gibt ein Miro-Werkzeug frei, das nicht in MIRO_READ_TOOLS steht: die Sitzung startet nicht.
+    Unterklasse von HookFehler, damit `cli._start_run` sie genauso behandelt (kein Start)."""
+
+
+MIRO_PRAEFIX = f"mcp__{MIRO_SERVER}"
+_REGEL_MAX = 80
+
+
+def _regel_fuer_meldung(regel: str) -> str:
+    """Regelname für die Meldung: nur druckbare Zeichen, höchstens _REGEL_MAX Zeichen (nichts weiter aus der Quelle)."""
+    sauber = "".join(c if c.isprintable() else "?" for c in regel)
+    return sauber if len(sauber) <= _REGEL_MAX else sauber[:_REGEL_MAX] + "…"
+
+
+def miro_erlaubnis_gefunden(quellen: Iterable[Quelle | Path]) -> tuple[Path | str, str] | None:
+    """Rein und nur lesend: (Quelle, Regel) des ersten Eintrags in `permissions.allow` einer Quelle, der mit `mcp__miro`
+    beginnt (Groß- und Kleinschreibung egal, Leerzeichen am Rand egal; auch `mcp__miro` allein, mit Platzhalter oder Klammern)
+    und nicht genau ein Name aus MIRO_READ_TOOLS ist, sonst None. Ein bloßer Pfad gilt als nicht verwaltet; geprüft wird jede
+    Quelle. Fehlende, unlesbare oder kaputte Quellen gelten als "nichts gesetzt", ebenso ein `permissions` oder `allow` anderer
+    Art und Einträge, die kein Text sind."""
+    for q in quellen:
+        if not isinstance(q, Quelle):
+            q = Quelle(Path(q), False)
+        try:
+            roh = Path(q.name).read_text(encoding="utf-8-sig") if q.text is None else q.text
+            data = json.loads(roh[1:] if roh.startswith("﻿") else roh)
+        except (OSError, ValueError, RecursionError, TypeError):
+            continue
+        rechte = data.get("permissions") if isinstance(data, dict) else None
+        erlaubt = rechte.get("allow") if isinstance(rechte, dict) else None
+        if not isinstance(erlaubt, list):
+            continue
+        for regel in erlaubt:
+            if not isinstance(regel, str):
+                continue
+            if regel.strip().lower().startswith(MIRO_PRAEFIX) and regel not in MIRO_READ_TOOLS:
+                return q.name, regel
+    return None
+
+
+def pruefe_miro_erlaubnisse(quellen: Iterable[Quelle | Path]) -> None:
+    """MiroErlaubnisFehler (ein HookFehler), wenn eine Quelle ein Miro-Werkzeug außerhalb von MIRO_READ_TOOLS freigibt
+    (dann liefe es ohne Rückfrage, auch Ändern). Die Meldung nennt nur Quelle und Regelname."""
+    fund = miro_erlaubnis_gefunden(quellen)
+    if fund is not None:
+        quelle, regel = fund
+        raise MiroErlaubnisFehler(f"in {quelle} steht in permissions.allow \"{_regel_fuer_meldung(regel)}\", damit liefe ein "
+                                  f"Miro-Werkzeug ohne Rückfrage. Entferne den Eintrag (Miro-Lesen gibt kushim selbst frei)")
+
+
 def kanal_hook_selbsttest(python: str = sys.executable, script: Path = KANAL_HOOK,
                           run: Callable[..., Any] = subprocess.run) -> None:
     """Vor dem Start von Claude: den Kanal-Hook als echten Prozess zweimal aufrufen. Ohne `agent_id` muss er 0 mit leerem stdout
@@ -346,13 +407,13 @@ def kanal_hook_selbsttest(python: str = sys.executable, script: Path = KANAL_HOO
 
 
 def write_hook_settings(root: Path, python: str = sys.executable, folder: Path | None = None,
-                        kanal_code: bool = False) -> Path:
+                        kanal_code: bool = False, miro: bool = False) -> Path:
     """Schreibt `run/kushim-hooks.json` bei jedem Start komplett neu (atomar); nichts aus einer alten Datei wird übernommen.
-    `folder`: Arbeitsordner der Sitzung (für die deny-Regel auf `.claude/settings*.json`)."""
+    `folder`: Arbeitsordner der Sitzung (für die deny-Regel auf `.claude/settings*.json`). `miro`: siehe `hook_settings`."""
     path = root / HOOK_SETTINGS
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    data = hook_settings(python, root=root, folder=folder, kanal_code=kanal_code)
+    data = hook_settings(python, root=root, folder=folder, kanal_code=kanal_code, miro=miro is True)
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, path)
     return path
@@ -446,17 +507,21 @@ def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subp
     `hook_test`: Selbsttest der Kanal-Sperre; mit dem echten Popen immer `kanal_hook_selbsttest` und danach
     `pruefe_hook_einstellungen` für die Einstellungsdateien von `folder` (beides nicht abschaltbar), Tests mit einem
     Ersatz-Popen setzen ihn selbst. Wirft HookFehler, bevor irgendetwas gestartet wird.
-    `miro` (nur ein echtes True, aus config.toml [miro] aktiv): Miro-Eintrag in der MCP-Datei und Miro-Regeln im Startbefehl."""
+    `miro` (nur ein echtes True, aus config.toml [miro] aktiv): Miro-Eintrag in der MCP-Datei, Miro-Regeln im Startbefehl,
+    Miro-Sperrliste auch in der Einstellungsdatei, und vor dem Start `pruefe_miro_erlaubnisse` über dieselben Quellen."""
     miro = miro is True
     argv_check = check_options(model, effort)                 # vor jeder Datei-Änderung: ungültige Werte starten nichts
     if hook_test is None and popen is subprocess.Popen:
         def hook_test() -> None:
             kanal_hook_selbsttest()
-            pruefe_hook_einstellungen(einstellungs_quellen(folder))
+            quellen = einstellungs_quellen(folder)
+            pruefe_hook_einstellungen(quellen)
+            if miro:
+                pruefe_miro_erlaubnisse(quellen)              # keine fremde Freigabe für Miro-Werkzeuge außer Lesen
     if hook_test is not None:
         hook_test()                                           # fail-closed: ohne funktionierende Sperre kein Start
     config = write_mcp_config(root, name=_checked_name(name), miro=miro)   # Rufname nur als geprüftes Argument des Kanal-Servers
-    settings = write_hook_settings(root, folder=folder)       # Hooks, deny-Regeln, ohne Konnektoren; bei jedem Start neu
+    settings = write_hook_settings(root, folder=folder, miro=miro)   # Hooks, deny-Regeln, ohne Konnektoren; bei jedem Start neu
     clear_agents(root)                                        # Agenten der vorigen Sitzung nicht als diese zeigen
     (root / "run" / "channel.json").unlink(missing_ok=True)   # alte Angabe weg: der Channel dieser Sitzung trägt sich als erster ein
     (root / USAGE_FILE).unlink(missing_ok=True)               # Verbrauch der vorigen Sitzung nicht als diesen zeigen (E2b)

@@ -252,6 +252,9 @@ def _start_run(args, cfg: Config, root) -> int:
     try:
         window = launch.launch(exe, folder, root, model=model, effort=effort, name=_rufname_of(cfg), miro=_miro_of(cfg))
     except launch.HookFehler as e:                    # Selbsttest der Kanal-Sperre für Unter-Agenten: ohne sie kein Start
+        if isinstance(e, launch.MiroErlaubnisFehler):  # fremde Freigabe für Miro-Werkzeuge: ebenso kein Start
+            print(f"kushim startet Claude nicht: {e}.")
+            return 1
         print(f"kushim startet Claude nicht: {e}. Die Sperre verhindert, dass Unter-Agenten über kushims Stimme oder "
               "Fenster sprechen; ohne sie wäre das möglich. Prüfe src/kushim/channel/kanal_hook.py und kushims Python.")
         return 1

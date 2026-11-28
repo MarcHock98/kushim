@@ -8,6 +8,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import miro
+from .miro import MIRO_INVALID  # Hinweistext; Auswertung im geschützten Modul kushim/miro.py
+
 CONFIG_LOCK = threading.RLock()        # jeder Schreiber von config.toml (UI-Threads, CLI) hält sie für Lesen-Ändern-Schreiben
 _TABLE_HEAD = re.compile(r"^\s*\[\s*([A-Za-z0-9_-]+)\s*\]\s*(#.*)?$")      # [abschnitt], auch [ abschnitt ] # Kommentar
 
@@ -79,23 +82,9 @@ def _assistent_name(raw: object) -> tuple[str, str]:
         return "", NAME_INVALID
 
 
-MIRO_INVALID = "Miro-Schalter ungültig (nur true oder false), Miro bleibt aus"
-
-
 def _miro_aktiv(section: object) -> tuple[bool, str]:
-    """[miro] aktiv aus der Datei: (an, Hinweis). Nur ein echter Wahrheitswert gilt. Abschnitt oder Eintrag fehlt:
-    (False, ""); `false`: (False, ""); `true`: (True, ""); alles andere (Text "true", Zahl 1, Abschnitt keine Tabelle):
-    (False, MIRO_INVALID)."""
-    if section is None:
-        return False, ""
-    if not isinstance(section, dict):
-        return False, MIRO_INVALID
-    raw = section.get("aktiv", False)
-    if raw is True:
-        return True, ""
-    if raw is False:
-        return False, ""
-    return False, MIRO_INVALID
+    """[miro] aktiv aus der Datei: (an, Hinweis). Ausgewertet in `kushim.miro.miro_aktiv` (geschützt, Verhalten dort)."""
+    return miro.miro_aktiv(section)
 
 
 def effective_name(cfg: "Config | None") -> str:

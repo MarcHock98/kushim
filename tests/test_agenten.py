@@ -439,9 +439,10 @@ def test_api_reports_running_agents_as_cancelled_after_notaus(kroot):
 
 # --- Befehlszeile und Einstellungsdatei -------------------------------------------------------------------------------
 
-def test_hook_settings_contain_only_hooks_for_the_agent_tool_and_the_channel_lock_with_absolute_paths():
+@pytest.mark.parametrize("miro", [False, True])
+def test_hook_settings_contain_only_hooks_for_the_agent_tool_and_the_channel_lock_with_absolute_paths(miro):
     py = "C:/Python/python.exe"
-    data = launch.hook_settings(py)
+    data = launch.hook_settings(py, miro=miro)
     assert set(data) == {"hooks", "permissions", "disableClaudeAiConnectors"}  # kein allow, kein ask, nichts sonst
     assert set(data["permissions"]) == {"deny"} and data["disableClaudeAiConnectors"] is True
     assert set(data["hooks"]) == {"PreToolUse", "PostToolUse", "PostToolUseFailure"}
@@ -469,7 +470,15 @@ def test_hook_settings_contain_only_hooks_for_the_agent_tool_and_the_channel_loc
     text = json.dumps(data["hooks"]).lower()
     for wort in ("allow", "permission", "defaultmode", "bypass"):
         assert wort not in text, wort
-    assert all(r.split("(")[0] in launch.DENY_WERKZEUGE for r in data["permissions"]["deny"])
+    deny = data["permissions"]["deny"]
+    # Mit Miro (2026-11-29) genau die Namen aus MIRO_DENY_TOOLS als blanke Namen hinter den Pfadregeln, sonst nichts.
+    zusatz = list(launch.MIRO_DENY_TOOLS) if miro else []
+    pfadregeln = deny[:len(deny) - len(zusatz)]
+    assert deny[len(pfadregeln):] == zusatz and pfadregeln == launch.deny_regeln(launch.KUSHIM_ROOT)
+    assert all(r.split("(")[0] in launch.DENY_WERKZEUGE and r.endswith(")") for r in pfadregeln)
+    assert all("(" not in r and r.startswith("mcp__miro__") for r in zusatz)
+    if not miro:
+        assert data == launch.hook_settings(py) and "miro" not in json.dumps(data).lower()
     assert launch.KANAL_MATCHER == f"mcp__{launch.SERVER_NAME}__.*"
     import re
     for name in launch.ALLOWED_TOOLS:                                            # die Sperre trifft jedes freigegebene Werkzeug
