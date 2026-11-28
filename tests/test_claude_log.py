@@ -28,7 +28,7 @@ def run(directory, since=0.0, clock=None, wait=cl.WAIT):
 
 def test_log_dir_is_built_from_local_appdata_and_the_working_folder_never_a_fixed_user():
     d = cl.log_dir(Path(r"C:\Users\someone\IdeaProjects\kushim"), local_appdata=r"D:\Local")
-    assert d == Path(r"D:\Local") / "claude-cli-nodejs" / "Cache" / "C--Users-someone-IdeaProjects-kushim" / "mcp-logs-kushim"
+    assert d == Path(r"D:\Local") / "claude-cli-nodejs" / "Cache" / "C--Users-someone-IdeaProjects-kushim" / "mcp-logs-nutzer"
     assert cl.project_key(Path(r"C:\Users\x\.claude\spares\spare-6fQcit")) == "C--Users-x--claude-spares-spare-6fQcit"
     assert cl.log_dir(Path("C:/a"), local_appdata="") is None
     src = (Path(__file__).resolve().parents[1] / "src" / "kushim" / "channel" / "claude_log.py").read_text(encoding="utf-8")

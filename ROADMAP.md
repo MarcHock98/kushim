@@ -104,7 +104,7 @@ den kushim-Channel (lokaler MCP-Server, stdio). kushim (Python) spricht mit dem 
       gar nicht zu); echte Echo-Unterdrückung steht unter „Später“. Live nicht geprüft (braucht B5 und den Nutzer)
 - [x] B5 Startskript `kushim start`: startet `claude` mit dem Channel im gewählten Arbeitsordner und `kushim talk` dazu;
       `kushim doctor` prüft Claude-Version (mindestens 2.1.234), Anmeldung, Bun/Node (2026-10-27, 550 grün; Bun/Node entfällt,
-      der Channel ist Python). `channel/launch.py`, `--strict-mcp-config` (nur der kushim-Server), Telemetrie aus, eigenes Fenster;
+      der Channel ist Python). `channel/launch.py`, `--strict-mcp-config` (nur der Sprachkanal-Server, seit 2026-11-28 `nutzer` statt `kushim`), Telemetrie aus, eigenes Fenster;
       Verknüpfung „kushim start“ im Installer. Echter Start mit Bestätigungsdialog nicht geprüft: das ist B7 **(Nutzer)**
 - [x] B6 Abbrechen („abbrechen“) schickt Escape/Abbruch an die Sitzung, Notaus beendet kushim und schaltet den Channel stumm
       (2026-10-27, 552 grün). Ein Channel kann einen laufenden Zug nicht unterbrechen (Claude Code kennt nur Nachricht und

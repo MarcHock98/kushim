@@ -269,10 +269,10 @@ def test_talk_process_wires_the_bridge_into_the_kill_switch():
 
 
 def test_allowed_tools_are_exactly_the_three_kushim_tools():
-    assert launch.ALLOWED_TOOLS == ("mcp__kushim__sprich", "mcp__kushim__zeige", "mcp__kushim__entwickle")
+    assert launch.ALLOWED_TOOLS == ("mcp__nutzer__sprich", "mcp__nutzer__zeige", "mcp__nutzer__entwickle")
     from pathlib import Path
     argv = launch.claude_argv(Path("C:/claude.exe"), Path("c.json"), "sid")
-    assert argv[argv.index("--allowedTools") + 1] == "mcp__kushim__sprich,mcp__kushim__zeige,mcp__kushim__entwickle"
+    assert argv[argv.index("--allowedTools") + 1] == "mcp__nutzer__sprich,mcp__nutzer__zeige,mcp__nutzer__entwickle"
     assert argv.count("--allowedTools") == 1
 
 

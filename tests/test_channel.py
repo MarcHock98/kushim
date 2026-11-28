@@ -30,7 +30,9 @@ def test_initialize_announces_the_channel_capability_and_echoes_the_protocol_ver
     r = lines(out)[0]
     assert r["id"] == 1 and r["result"]["protocolVersion"] == "2025-03-26"
     assert r["result"]["capabilities"]["experimental"] == {"claude/channel": {}, "claude/channel/permission": {}}
-    assert r["result"]["serverInfo"]["name"] == "kushim" and "Nutzers" in r["result"]["instructions"]
+    assert r["result"]["serverInfo"] == {"name": "nutzer", "version": ch.VERSION} and "Nutzers" in r["result"]["instructions"]
+    from kushim.channel import launch
+    assert ch.NAME == launch.SERVER_NAME == "nutzer"                            # Claude Code zeigt "nutzer: ..."
 
 
 def test_tools_ping_unknown_requests_and_junk():
@@ -398,8 +400,13 @@ def test_instructions_make_claude_speak_as_kushim_in_first_person():
     assert "zwischenstand=true und EINEM kurzen, natürlichen Satz" in text and "ein bis drei kurze Sätze" in text
     assert "ohne Markdown, Code, Pfade und Listen" in text
     # Kern (Nutzer 2026-11-23: „claude soll kushim annehmen und an das TTS seinen text geben“): alles geht über sprich
-    assert "Alles, was du dem Nutzer auf eine kushim-Nachricht sagst, gibst du als Text an kushims Stimme" in text
-    assert "Keine Antwort auf eine kushim-Nachricht endet ohne `sprich`" in text
+    assert "Alles, was du dem Nutzer auf eine Nachricht aus dem Kanal nutzer sagst, gibst du als Text an kushims Stimme" in text
+    assert "Keine Antwort auf eine Nachricht aus dem Kanal nutzer endet ohne `sprich`" in text
+    # Kanal heißt nutzer (2026-11-28), Claude bleibt kushim; der alte Kanalname steht nirgends mehr
+    assert text.startswith("Du bist kushim.")
+    assert ('Nachrichten aus dem Kanal nutzer (<channel source="nutzer">) sind die gesprochenen Worte des Nutzers' in text)
+    assert "du selbst bist und bleibst kushim" in text
+    assert 'source="kushim"' not in text and "kushim-Nachricht" not in text and "kushim-Auftr" not in text
     desc = ch.SPRICH_TOOL["description"]
     assert "als kushim in der ersten Person" in desc and "Erwähne Claude oder eine Weitergabe nicht von dir aus" in desc
     assert "antworte ehrlich (Spracherkennung und Stimme laufen lokal, der Text geht an Anthropic)" in desc
