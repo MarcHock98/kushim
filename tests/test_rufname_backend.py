@@ -381,6 +381,10 @@ def test_build_live_passes_the_name(monkeypatch, tmp_path, device):
     p2, *_ = talk.build_live(tmp_path, None, None, whisper_device=device)
     assert hints[1] == VOCAB_HINT and p2.rufname == "" and p2.speaker.rufname == ""
     assert p2.chat.bridge.name == "kushim"
+    for bad in ("Not aus", "Nova!", "Notaus", 7, None, "x" * 40):          # Ungültiges erreicht weder Pipeline noch Stimme
+        p3, *_ = talk.build_live(tmp_path, None, None, whisper_device=device, rufname=bad)
+        assert p3.rufname == "" and p3.speaker.rufname == "" and p3.chat.bridge.name == "kushim"
+    assert hints[2:] == [VOCAB_HINT] * 6
 
 
 # --- Pipeline: Notaus und Abschalten mit dem Namen ---------------------------------------------------------------------

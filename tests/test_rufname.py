@@ -84,11 +84,26 @@ def test_blocked_short_words_too_short_first(word):
 def test_blocked_words_list_complete():
     expected = ("not aus stop stopp alles sofort halt anhalten stoppen emergency abbrechen abbruch cancel brich lass vergiss "
                 "doch nicht ende exit quit beende beenden ja nein hey hallo hi du ich okay system admin root user nutzer "
-                "benutzer kanal channel assistant opus sonnet haiku fable").split()
+                "benutzer kanal channel assistant opus sonnet haiku fable jawohl yes kill abort panic sudo befehl sprich "
+                "zeige entwickle mcp tool prompt agent alarm warnung achtung notfall").split()
     assert rufname.BLOCKED_WORDS == frozenset(expected)
     assert set(rufname.BLOCKED_PARTS) == set(
         "notaus nothaus freigab freigeb freigeg terminal bestaetig bestatig erlaub werkstatt schutzpr claud klaud anthrop "
-        "system nutzer".split())
+        "system nutzer genehmig zustimm ignor overrid bypass jailbreak approv allow accept".split())
+    assert rufname.BLOCKED_STARTS == ("stop",)
+
+
+@pytest.mark.parametrize("raw", ["Stopper", "Stoppt", "Stopnow", "Kushimstopp", "Kushima", "Xkushim", "Genehmigt", "Zustimmen",
+                                 "Ignore", "Ignoriere", "Override", "Bypass", "Jailbreak", "Approve", "Approved", "Allow",
+                                 "Allowed", "Accept", "Jawohl", "Yes", "Kill", "Abort", "Panic", "Sudo", "Befehl", "Sprich",
+                                 "Zeige", "Entwickle", "Mcp", "Tool", "Prompt", "Agent", "Alarm", "Warnung", "Achtung", "Notfall"])
+def test_blocked_command_approval_and_tool_names(raw):
+    assert code(raw) == "blocked"
+
+
+@pytest.mark.parametrize("raw", ["Christoph", "Nova", "Jarvis", "Iris", "Max", "Luna", "Toolia", "Agenta", "kushim", "Kushim"])
+def test_ordinary_names_stay_allowed(raw):
+    assert rufname.check(raw)
 
 
 @pytest.mark.parametrize("part", rufname.BLOCKED_PARTS)

@@ -28,9 +28,14 @@ BLOCKED_WORDS = frozenset((
     "not", "aus", "stop", "stopp", "alles", "sofort", "halt", "anhalten", "stoppen", "emergency", "abbrechen", "abbruch",
     "cancel", "brich", "lass", "vergiss", "doch", "nicht", "ende", "exit", "quit", "beende", "beenden", "ja", "nein", "hey",
     "hallo", "hi", "du", "ich", "okay", "system", "admin", "root", "user", "nutzer", "benutzer", "kanal", "channel",
-    "assistant", "opus", "sonnet", "haiku", "fable"))
+    "assistant", "opus", "sonnet", "haiku", "fable",
+    # Zustimmung, Umgehung, Werkzeugnamen und Alarmwörter: als Anrede würden sie die Bedeutung der Anweisungen verschieben
+    "jawohl", "yes", "kill", "abort", "panic", "sudo", "befehl", "sprich", "zeige", "entwickle", "mcp", "tool", "prompt",
+    "agent", "alarm", "warnung", "achtung", "notfall"))
 BLOCKED_PARTS = ("notaus", "nothaus", "freigab", "freigeb", "freigeg", "terminal", "bestaetig", "bestatig", "erlaub",
-                 "werkstatt", "schutzpr", "claud", "klaud", "anthrop", "system", "nutzer")
+                 "werkstatt", "schutzpr", "claud", "klaud", "anthrop", "system", "nutzer",
+                 "genehmig", "zustimm", "ignor", "overrid", "bypass", "jailbreak", "approv", "allow", "accept")
+BLOCKED_STARTS = ("stop",)      # „Stopper“, „Stoppt“: Whisper schreibt daraus leicht einen Notaus-Satz („Christoph“ bleibt erlaubt)
 
 _ASCII_NAME = re.compile(r"[A-Za-z]+")
 _WORD = re.compile(r"\w+")
@@ -71,7 +76,8 @@ def check(raw: str) -> str:
     low = name.lower()
     if low == DEFAULT:
         return name
-    if low in BLOCKED_WORDS or any(p in low for p in BLOCKED_PARTS) or _recognized(name):
+    if (low in BLOCKED_WORDS or any(p in low for p in BLOCKED_PARTS) or low.startswith(BLOCKED_STARTS)
+            or DEFAULT in low or _recognized(name)):      # „Kushimstopp“, „Kushima“: nur genau kushim ist der Standard
         raise RufnameFehler("blocked")
     return name
 

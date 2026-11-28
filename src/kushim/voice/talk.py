@@ -324,6 +324,11 @@ def build_live(root: Path, out_device: int | None, in_device: int | None = None,
     from .dialog import Dialog
     from .earcon import chime_wav, hint_wav
     from .stt import SpeechToText, vocab_hint
+    from .. import rufname as _rufname
+    try:                                        # nie ungeprüft weiterreichen: alles Ungültige gilt als kein eigener Name
+        rufname = _rufname.check(rufname) if isinstance(rufname, str) and rufname else ""
+    except Exception:                           # noqa: BLE001 (auch ein Fehler der Prüfung selbst heißt: kushim)
+        rufname = ""
     from .tts import SentenceCache, Speaker
     from .ttsworker import KokoroWorker
 
