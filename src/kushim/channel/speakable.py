@@ -20,6 +20,10 @@ MAX_COMMAND = 90                                # so viel vom Befehl wird vorgel
 MAX_NAME = 60                                   # Datei-, Werkzeug- und Seitennamen
 MAX_SENTENCE = 220
 PREVIEW_LIMIT = 500                             # so viel `input_preview` behält die Brücke; wer es erreicht, ist gekürzt
+# Freigabe-Anfragen zu Miro (`mcp__miro__…`): immer derselbe Satz, ohne Werkzeugnamen und ohne Eingabe (beides fremder Text).
+MIRO_PREFIX = "mcp__miro__"
+MIRO_SATZ = "möchte in Miro etwas ändern oder abrufen, das eine Freigabe braucht."
+MIRO_ENDE = "Bitte im Terminal oder in der Leiste bestätigen."
 
 _SYMBOLS = (("&&", " und dann "), ("||", " oder sonst "), ("|", " Pipe "), (";", ", dann "),
             (">", " nach "), ("<", " aus "))
@@ -117,6 +121,8 @@ def describe(perm: Permission, who: str = "Claude", spoken: bool = False) -> str
         sentence = f"{who} möchte Dateien durchsuchen."
     elif key in ("task", "agent"):
         sentence = f"{who} möchte einen Unter-Agenten starten."
+    elif key.startswith(MIRO_PREFIX):
+        sentence = f"{who} {MIRO_SATZ}"                 # fester Satz: Werkzeugname und Eingabe kommen von Miro (fremder Text)
     elif key.startswith("mcp__") and key.count("__") >= 2:
         _, server, name = tool.split("__", 2)
         sentence = f"{who} möchte das Werkzeug {s(_words(name))} vom Dienst {s(_words(server))} benutzen."
@@ -156,5 +162,8 @@ SPOKEN_WHO = "Ich"                              # gesprochen redet kushim selbst
 
 def announce(perm: Permission, ask: bool = False) -> str:
     """Ansage für die Stimme: mit „Erlauben?“ nur, wenn kushim die Antwort auch annehmen kann (C3), sonst Hinweis aufs Terminal.
-    In der ersten Person („Ich möchte den Befehl npm test ausführen.“), weil der Nutzer nur mit kushim spricht."""
+    In der ersten Person („Ich möchte den Befehl npm test ausführen.“), weil der Nutzer nur mit kushim spricht.
+    Miro: fester Satz und fester Schluss (nie Text aus der Anfrage, nie „Erlauben?“)."""
+    if perm.tool_name.strip().lower().startswith(MIRO_PREFIX):
+        return f"{SPOKEN_WHO} {MIRO_SATZ} {MIRO_ENDE}"
     return f"{describe(perm, SPOKEN_WHO, spoken=True)} {QUESTION if ask else TERMINAL}"

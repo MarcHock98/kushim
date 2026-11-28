@@ -36,3 +36,10 @@ folders = []
 # model:  sonnet, opus, haiku, fable          effort: low, medium, high, xhigh, max
 model = "sonnet"
 effort = "high"
+
+[miro]
+# Zugang zu Miro über Miros offiziellen MCP-Server in der kushim-Sitzung von Claude Code. Standard: aus.
+# Lesen ohne Rückfrage, Ändern nur mit Freigabe, Teilen und Rechte ändern gesperrt. Anmelden im Fenster
+# "kushim-Claude" mit /mcp (die Anmeldung verwaltet Claude Code; kushim liest oder speichert nichts davon).
+# Nur true oder false; alles andere gilt als aus. Gilt ab dem nächsten Start.
+aktiv = false

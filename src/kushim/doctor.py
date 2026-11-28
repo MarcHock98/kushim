@@ -55,6 +55,22 @@ def run_checks(root: Path, vault_state: Callable[[], str] | None = None) -> list
     return checks
 
 
+MIRO_AUS = "Miro: aus"
+MIRO_AN = ("Miro: an (Lesen ohne Rückfrage, Ändern mit Freigabe, Teilen gesperrt; Anmeldung im Fenster kushim-Claude "
+           "mit /mcp)")
+
+
+def miro_lines(cfg: Any) -> list[str]:
+    """Anzeige für `kushim doctor`: der Zustand des Schalters [miro] aktiv (nur ein echtes True gilt als an) und, falls der
+    Eintrag ungültig war, der Hinweis. Nur Anzeige, ändert das Ergebnis von doctor nicht."""
+    on = getattr(cfg, "miro_aktiv", False) is True
+    note = getattr(cfg, "miro_note", "")
+    lines = [f"[ok]    {MIRO_AN if on else MIRO_AUS}"]
+    if isinstance(note, str) and note:
+        lines.append(f"[Hinweis] {note}")
+    return lines
+
+
 def claude_checks(find: Callable[[], Any], version: Callable[[Any], tuple[int, int, int] | None],
                   logged_in: Callable[[Any], bool], minimum: tuple[int, int, int]) -> list[Check]:
     """Claude Code für `kushim start`: vorhanden, neu genug (Channels mit Freigabe-Weiterleitung), angemeldet. Nur lokale Aufrufe."""

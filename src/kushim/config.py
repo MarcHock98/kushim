@@ -8,6 +8,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import miro
+from .miro import MIRO_INVALID  # Hinweistext; Auswertung im geschützten Modul kushim/miro.py
+
 CONFIG_LOCK = threading.RLock()        # jeder Schreiber von config.toml (UI-Threads, CLI) hält sie für Lesen-Ändern-Schreiben
 _TABLE_HEAD = re.compile(r"^\s*\[\s*([A-Za-z0-9_-]+)\s*\]\s*(#.*)?$")      # [abschnitt], auch [ abschnitt ] # Kommentar
 
@@ -79,6 +82,11 @@ def _assistent_name(raw: object) -> tuple[str, str]:
         return "", NAME_INVALID
 
 
+def _miro_aktiv(section: object) -> tuple[bool, str]:
+    """[miro] aktiv aus der Datei: (an, Hinweis). Ausgewertet in `kushim.miro.miro_aktiv` (geschützt, Verhalten dort)."""
+    return miro.miro_aktiv(section)
+
+
 def effective_name(cfg: "Config | None") -> str:
     """Der wirksame Rufname: der Eintrag aus `cfg`, sonst „kushim“ (`rufname.DEFAULT`)."""
     from . import rufname
@@ -100,6 +108,8 @@ class Config:
     claude_effort: str = "high"    # Aufwand (--effort); "" = Standard von Claude Code
     assistent_name: str = ""       # Rufname ([assistent] name), geprüft mit rufname.check; "" = Standard „kushim“
     assistent_name_note: str = ""  # Hinweis für doctor, wenn der Eintrag ungültig war (dann gilt kushim)
+    miro_aktiv: bool = False       # Miro über Miros MCP-Server ([miro] aktiv), nur ein echtes true schaltet an; gilt ab dem nächsten Start
+    miro_note: str = ""            # Hinweis für doctor, wenn der Eintrag ungültig war (dann bleibt Miro aus)
     path: Path | None = field(default=None, repr=False)
 
     @classmethod
@@ -119,6 +129,7 @@ class Config:
         assistent = data.get("assistent", {})
         assistent = assistent if isinstance(assistent, dict) else {}
         name, note = _assistent_name(assistent.get("name", ""))
+        miro, miro_note = _miro_aktiv(data.get("miro"))
         return cls(
             memory_location=mem.get("location", cls.memory_location),
             backup_target=bak.get("target", ""),
@@ -131,6 +142,8 @@ class Config:
             claude_effort=effort.strip().lower() if isinstance(effort, str) else repr(effort),
             assistent_name=name,
             assistent_name_note=note,
+            miro_aktiv=miro,
+            miro_note=miro_note,
             path=path,
         )
 
