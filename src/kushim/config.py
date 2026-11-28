@@ -154,11 +154,13 @@ class Config:
 
     def set_assistent_name(self, name: str) -> None:
         """Schreibt nur `name` im Abschnitt [assistent] (geprüft mit `rufname.check`, "" = Standard); übrige Datei bleibt
-        erhalten. Atomar. Ungültiger Name: `RufnameFehler` (ein ValueError), nichts geschrieben."""
+        erhalten. Atomar. „kushim“ wird als "" gespeichert. Ungültiger Name: `RufnameFehler` (ein ValueError), nichts geschrieben."""
         from . import rufname
         if not isinstance(name, str):
             raise rufname.RufnameFehler("bad_chars")
         clean = rufname.check(name) if name.strip() else ""
+        if clean.lower() == rufname.DEFAULT:            # „kushim“ ist der Standard: Eintrag leer
+            clean = ""
         self._set_keys("assistent", {"name": clean})
         self.assistent_name, self.assistent_name_note = clean, ""
 
