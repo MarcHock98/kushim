@@ -232,7 +232,12 @@ def _start_run(args, cfg: Config, root) -> int:
     started = _time.time() - 2.0
     restart_asked = threading.Event()
     (root / launch.RESTART_FILE).unlink(missing_ok=True)   # alte Marke gilt nicht für diesen Start
-    window = launch.launch(exe, folder, root, model=model, effort=effort)
+    try:
+        window = launch.launch(exe, folder, root, model=model, effort=effort)
+    except launch.HookFehler as e:                    # Selbsttest der Kanal-Sperre für Unter-Agenten: ohne sie kein Start
+        print(f"kushim startet Claude nicht: {e}. Die Sperre verhindert, dass Unter-Agenten über kushims Stimme oder "
+              "Fenster sprechen; ohne sie wäre das möglich. Prüfe src/kushim/channel/kanal_hook.py und kushims Python.")
+        return 1
     print(f"Claude Code startet im Fenster \"kushim-Claude\" im Ordner «{chosen.name}»"
           + (f" (Modell {model}" + (f", Aufwand {effort}" if effort else "") + ")" if model else "") + ".")
     print("Dort einmal den Hinweis zum Entwicklungs-Channel bestätigen; danach hört kushim zu.")
@@ -747,8 +752,6 @@ def _main(argv: list[str] | None = None) -> int:
             agent_board = AgentBoard(root, on_event=lambda name, fields: talklog.write(name, **fields))
             if isinstance(getattr(kill, "actions", None), list):
                 kill.actions.append(agent_board.abort_all)      # Notaus: laufende Agenten als abgebrochen zeigen
-            if _werk_bridge is not None and isinstance(getattr(_werk_bridge, "on_cancel", None), list):
-                _werk_bridge.on_cancel.append(agent_board.abort_all)    # Abbruch der Runde per Stimme
             import threading as _threading
             agents_stop = _threading.Event()
             _threading.Thread(target=agent_board.watch, args=(agents_stop,),

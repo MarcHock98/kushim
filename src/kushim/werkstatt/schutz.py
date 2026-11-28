@@ -87,6 +87,8 @@ GESCHUETZTE_DATEIEN = frozenset({
     "tests/test_auftrag.py", "tests/test_entwickle.py", "tests/test_werkstatt_api.py", "tests/test_werkstatt_schutz.py",
     # Paket-Einstieg und Start von kushim (Nachprüfung H1, 2026-11-27)
     "src/kushim/__init__.py", "src/kushim/procflags.py", "src/kushim/cli.py", "src/kushim/appstart.py",
+    # Agenten-Übersicht: Leser, API und ihre Tests (Sicherheitsprüfung Agenten-Übersicht, 2026-11-28)
+    "src/kushim/voice/agents.py", "src/kushim/api/agents_api.py", "tests/test_agenten.py",
 })
 # Wurzelordner, unter denen Python-Dateien liegen dürfen; anderswo (Repo-Wurzel, direkt unter src/, andere Pakete unter
 # src/) verdecken sie Module oder werden beim Start geladen (Nachprüfung M2).
