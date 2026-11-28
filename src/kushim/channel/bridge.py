@@ -81,6 +81,7 @@ class Bridge:
         self.auftraege = stage_auftrag.AuftragStore()   # Vorschläge von Claude (entwickle) für die Oberfläche (werkstatt.get)
         self.last_final = True                  # war beim letzten Abholen ein Ergebnis dabei (sonst nur ein Zwischenstand)?
         self.imitations = 0                     # ersetzte Texte, die wie Systemansagen klangen (für Protokoll und Tests)
+        self.on_cancel: list[Callable[[], None]] = []   # beim Abbruch per Stimme (z. B. Agenten-Übersicht: laufende abbrechen)
 
     def on_kill(self) -> None:
         """Aktion des Notaus im Sprachprozess (KillSwitch): offene Vorschläge sofort verwerfen, nicht erst bei `werkstatt.get`;
@@ -124,6 +125,11 @@ class Bridge:
 
     def cancel(self) -> str:
         """Sagt Claude, dass der Nutzer abgebrochen hat (fester Text im Channel). Unterbricht nicht sofort: das kann nur Esc."""
+        for hook in list(self.on_cancel):
+            try:
+                hook()
+            except Exception:                   # noqa: BLE001 (Anzeige darf den Abbruch nie verhindern)
+                pass
         try:
             self._call("POST", "/message", {"kind": "cancel"})
             return "ok"

@@ -742,6 +742,18 @@ def _main(argv: list[str] | None = None) -> int:
                 kill.actions.append(_werk_bridge.on_kill)       # Notaus: offene Entwicklungsaufträge sofort verwerfen (N4)
             if isinstance(getattr(kill, "actions", None), list):  # Notaus (fire/poll): auch die Werkstatt-Fenster beenden (M3)
                 kill.actions.append(_werkstatt_notaus_aktion(root))
+            from .voice.agents import AgentBoard
+            # Agenten-Übersicht (run/agents.jsonl vom Hook der kushim-Sitzung): talk.log nur Ereignis und Zahlen, nie Text
+            agent_board = AgentBoard(root, on_event=lambda name, fields: talklog.write(name, **fields))
+            if isinstance(getattr(kill, "actions", None), list):
+                kill.actions.append(agent_board.abort_all)      # Notaus: laufende Agenten als abgebrochen zeigen
+            if _werk_bridge is not None and isinstance(getattr(_werk_bridge, "on_cancel", None), list):
+                _werk_bridge.on_cancel.append(agent_board.abort_all)    # Abbruch der Runde per Stimme
+            import threading as _threading
+            agents_stop = _threading.Event()
+            _threading.Thread(target=agent_board.watch, args=(agents_stop,),
+                              kwargs={"session_alive": _werk_bridge.available if _werk_bridge is not None else None},
+                              daemon=True).start()               # Ende der Claude-Sitzung (Channel weg): laufende abbrechen
             pipeline.handle = talklog.timed(pipeline.handle, metrics=lambda: pipeline.metrics)   # Ergebnis, Dauer, Kennzahlen
             raw_ack = ack
 
@@ -826,6 +838,8 @@ def _main(argv: list[str] | None = None) -> int:
                         register_feedback(core, transcript, store)
                     register_safety_view(core, LiveConfig(), root, store=store)
                     register_transcript(core, transcript)
+                    from .api.agents_api import register_agents       # Agenten-Übersicht (nur lesen)
+                    register_agents(core, agent_board, root)
                     bridge = getattr(pipeline.chat, 'bridge', None)
                     if bridge is not None:                      # Freigaben von Claude Code (C0), protokolliert wie per Stimme (C5)
                         from .api.approvals_api import register_approvals
@@ -855,6 +869,7 @@ def _main(argv: list[str] | None = None) -> int:
             talklog.write("ready", wake_words=", ".join(w.name for w in wcfg.enabled()),
                           channel=pipeline.chat.bridge.available())
             reason = loop.run()
+            agents_stop.set()
             if tts is not None:                           # zuerst die Stimme beenden, dann das Lebenszeichen löschen
                 tts.on_state = lambda state: None
                 tts.close()
