@@ -28,6 +28,13 @@ export function agentEntry(p: Partial<MockAgent> & { id: string }): MockAgent {
   return { rev: 1, aufgabe: "", typ: "general-purpose", modell: "opus", status: "laeuft", start_ts: Date.now() / 1000, ende_ts: null, ...p };
 }
 
+let lauf = 0;
+/** Kennung eines Laufs wie vom Dienst: 16 Hex-Zeichen, je Mock-Dienst neu (gezählt, nicht zufällig). */
+function newLauf(): string {
+  lauf += 1;
+  return (lauf * 2654435761 % 4294967296).toString(16).padStart(8, "0") + lauf.toString(16).padStart(8, "0");
+}
+
 export class MockSocket implements Socket {
   onmessage: Socket["onmessage"] = null;
   onclose: Socket["onclose"] = null;
@@ -100,6 +107,14 @@ export class MockSocket implements Socket {
   agents: MockAgent[] = [];
   agentsSupported = true;
   agentRev = 0;
+  /** Kennung des Laufs (16 Hex), neu bei jedem Start des Sprachdienstes; `agentRestart` ahmt einen Neustart nach. */
+  agentLauf = newLauf();
+  /** Wie der Dienst nach einem Neustart: neuer Lauf, keine Agenten, Zähler von vorn. */
+  agentRestart(): void {
+    this.agentLauf = newLauf();
+    this.agents = [];
+    this.agentRev = 0;
+  }
   /** Wie der Dienst einen neuen Agenten meldet: neue rev. Gibt den Agenten zurück. */
   agentStart(p: Partial<MockAgent> & { id: string }): MockAgent {
     this.agentRev += 1;
@@ -532,7 +547,8 @@ export class MockSocket implements Socket {
     else if (msg.type === "agents.get" && this.agentsSupported) {                    // älterer Dienst: unknown_type (unten)
       const since = (msg as { since?: number }).since ?? 0;
       const agents = this.agents.filter((a) => a.rev > since);                      // since ist eine rev
-      reply = { ok: true, agents, last: Math.max(since, this.agentRev) };
+      const laufend = this.agents.filter((a) => a.status === "laeuft").slice(0, 50).map((a) => a.id);
+      reply = { ok: true, lauf: this.agentLauf, agents, last: this.agentRev, laufend };   // last: höchste rev jetzt (0 leer), nicht since
     }
     else if (msg.type === "dashboard.get") reply = { ok: true, ...this.dash };
     else if (msg.type === "claude.folder_list") reply = { ok: true, folders: this.folders.map((n) => ({ name: n, path: `C:/proj/${n}` })) };

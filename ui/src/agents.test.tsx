@@ -205,7 +205,8 @@ describe("Abfrage (useAgents)", () => {
 
   it("alle 1,5 s, solange Agenten laufen, sonst alle 5 s; since ist die höchste rev", async () => {
     let agents: unknown[] = [];
-    const c = fakeClient(() => ({ ok: true, agents, last: 0 }));
+    let last = 0;                                                     // höchste rev des Dienstes (Vertrag: unabhängig von since)
+    const c = fakeClient(() => ({ ok: true, agents, last }));
     renderHook(() => useAgents(c.ref, true));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(c.call).toHaveBeenCalledTimes(1);
@@ -213,6 +214,7 @@ describe("Abfrage (useAgents)", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_IDLE_MS - 1); });
     expect(c.call).toHaveBeenCalledTimes(1);
     agents = [agentEntry({ id: "a", rev: 7 })];
+    last = 7;
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(c.call).toHaveBeenCalledTimes(2);
     agents = [];
@@ -222,10 +224,12 @@ describe("Abfrage (useAgents)", () => {
   });
 
   it("meldet der Dienst einen kleineren Zähler (neu gestartet), holt die Oberfläche alles neu statt alte Stände zu behalten", async () => {
+    const A = "a".repeat(16), B = "b".repeat(16);
     let restarted = false;
     const call = vi.fn(async (_type: string, data?: Record<string, unknown>): Promise<ApiReply> => {
-      if (!restarted) return { ok: true, agents: [agentEntry({ id: "alt", rev: 9 })], last: 9 };
-      return data?.since === 0 ? { ok: true, agents: [agentEntry({ id: "neu", rev: 2 })], last: 2 } : { ok: true, agents: [], last: 2 };
+      if (!restarted) return { ok: true, lauf: A, agents: [agentEntry({ id: "alt", rev: 9 })], last: 9, laufend: ["alt"] };
+      const all = [agentEntry({ id: "1", rev: 1 })];                 // nach dem Neustart: ein neuer Eintrag mit rev 1
+      return { ok: true, lauf: B, agents: all.filter((a) => a.rev > (data?.since as number)), last: 1, laufend: ["1"] };
     });
     const ref = { current: { call } as unknown as ApiClient };
     const { result } = renderHook(() => useAgents(ref, true));
@@ -235,7 +239,135 @@ describe("Abfrage (useAgents)", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });     // Zeitgeber 0 gilt im falschen Takt als 1 ms
     expect(call.mock.calls.map(([, d]) => d)).toEqual([{ since: 0 }, { since: 9 }, { since: 0 }]);
-    expect(result.current.agents.map((a) => a.id)).toEqual(["neu"]);
+    expect(result.current.agents.map((a) => [a.id, a.status])).toEqual([["1", "laeuft"]]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
+    expect(call).toHaveBeenLastCalledWith("agents.get", { since: 1 });
+  });
+
+  it("anderer lauf bei gleich großem oder größerem Zähler: Antwort verwerfen, mit since 0 alles neu holen", async () => {
+    const A = "a".repeat(16), B = "b".repeat(16);
+    const all = [agentEntry({ id: "n1", rev: 1, start_ts: 100 }), agentEntry({ id: "n10", rev: 10, start_ts: 200 })];
+    let restarted = false;
+    const call = vi.fn(async (_type: string, data?: Record<string, unknown>): Promise<ApiReply> => {
+      if (!restarted) return { ok: true, lauf: A, agents: [agentEntry({ id: "alt", rev: 9 })], last: 9, laufend: ["alt"] };
+      return { ok: true, lauf: B, agents: all.filter((a) => a.rev > (data?.since as number)), last: 10, laufend: ["n1", "n10"] };
+    });
+    const ref = { current: { call } as unknown as ApiClient };
+    const { result } = renderHook(() => useAgents(ref, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    restarted = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
+    expect(result.current.agents).toEqual([]);                          // n10 aus der Antwort zu since 9 wird nicht übernommen
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(call.mock.calls.map(([, d]) => d)).toEqual([{ since: 0 }, { since: 9 }, { since: 0 }]);
+    expect(result.current.agents.map((a) => a.id)).toEqual(["n10", "n1"]);
+  });
+
+  it("lauf wechselt, während eine Abfrage offen ist: keine zweite Abfrage dazwischen, danach genau eine mit since 0", async () => {
+    const A = "a".repeat(16), B = "b".repeat(16);
+    let resolve: (r: ApiReply) => void = () => {};
+    let n = 0;
+    const call = vi.fn((_type: string, data?: Record<string, unknown>): Promise<ApiReply> => {
+      n += 1;
+      if (n === 1) return Promise.resolve({ ok: true, lauf: A, agents: [agentEntry({ id: "alt", rev: 9 })], last: 9, laufend: ["alt"] });
+      if (n === 2) return new Promise<ApiReply>((r) => { resolve = r; });           // bleibt offen, der Dienst startet dabei neu
+      return Promise.resolve({ ok: true, lauf: B, agents: data?.since === 0 ? [agentEntry({ id: "neu", rev: 1 })] : [], last: 1, laufend: ["neu"] });
+    });
+    const ref = { current: { call } as unknown as ApiClient };
+    const { result } = renderHook(() => useAgents(ref, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS * 4); });
+    expect(call).toHaveBeenCalledTimes(2);                              // offen: kein Nachschieben
+    expect(result.current.agents.map((a) => a.id)).toEqual(["alt"]);
+    await act(async () => {
+      resolve({ ok: true, lauf: B, agents: [agentEntry({ id: "neu", rev: 12 })], last: 12, laufend: ["neu"] });
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(call.mock.calls.map(([, d]) => d)).toEqual([{ since: 0 }, { since: 9 }, { since: 0 }]);
+    expect(result.current.agents.map((a) => [a.id, a.rev])).toEqual([["neu", 1]]);
+  });
+
+  it("kein Dauerfeuer: nach dem Zurücksetzen genau eine sofortige Abfrage, auch wenn deren Antwort wieder einen neuen lauf trägt", async () => {
+    let n = 0;
+    const call = vi.fn(async (_type: string, _data?: Record<string, unknown>): Promise<ApiReply> => {
+      n += 1;                                                           // jede Antwort ein anderer lauf (ständig neu gestartet)
+      return { ok: true, lauf: n.toString(16).padStart(16, "0"), agents: [agentEntry({ id: `x${n}`, rev: 5, status: "fertig", ende_ts: 1 })], last: 5, laufend: [] };
+    });
+    const ref = { current: { call } as unknown as ApiClient };
+    renderHook(() => useAgents(ref, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(call).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_IDLE_MS); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(call.mock.calls.map(([, d]) => d)).toEqual([{ since: 0 }, { since: 5 }, { since: 0 }]);   // die mit since 0 gilt
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_IDLE_MS - 10); });
+    expect(call).toHaveBeenCalledTimes(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_IDLE_MS * 4); });
+    expect(call.mock.calls.length).toBeLessThanOrEqual(3 + 8);          // je normaler Abfrage höchstens eine sofortige
+  });
+
+  it("gleicher lauf, ein laufender fehlt in laufend: Status „unbekannt“ mit Ende jetzt; verschwindet nach der Frist vom Startbild", async () => {
+    vi.setSystemTime(new Date(2026, 10, 28, 14, 0, 0));
+    const L = "c".repeat(16);
+    let laufend = ["a", "b"];
+    const call = vi.fn(async (_type: string, data?: Record<string, unknown>): Promise<ApiReply> => ({
+      ok: true, lauf: L, last: 2, laufend,
+      agents: data?.since === 0 ? [agentEntry({ id: "a", rev: 1, aufgabe: "Eins" }), agentEntry({ id: "b", rev: 2, aufgabe: "Zwei" })] : [],
+    }));
+    const ref = { current: { call } as unknown as ApiClient };
+    let seen: Agent[] = [];
+    function Host() { const { agents } = useAgents(ref, true); seen = agents; return <AgentLines agents={agents} />; }
+    render(<Host />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const texts = () => Array.from(document.querySelectorAll(".agent-line")).map((l) => l.querySelector(".agent-line-task")!.textContent + "|" + l.querySelector(".agent-line-meta")!.textContent);
+    expect(texts()).toHaveLength(2);
+    laufend = ["b"];                                                    // a ist im Dienst verschwunden, ohne neuen Stand
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
+    const a = seen.find((x) => x.id === "a")!;
+    expect(a.status).toBe("unbekannt");
+    expect(a.rev).toBe(1);
+    expect(a.ende_ts).toBe(Date.now() / 1000);
+    expect(seen.find((x) => x.id === "b")!.status).toBe("laeuft");
+    expect(texts()).toContain("Eins|unbekannt");
+    expect(screen.getByRole("status").textContent).toBe("1 Agent läuft");
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENT_DONE_MS); });
+    expect(texts()).toEqual([expect.stringMatching(/^Zwei\|opus · /)]);
+    expect(call.mock.calls.every(([, d], i) => i === 0 || (d as { since: number }).since === 2)).toBe(true);   // kein Zurücksetzen
+  });
+
+  it("laufend fehlt oder ist kaputt (älterer Dienst): laufende bleiben laufend; lauf fehlt: kein Zurücksetzen", async () => {
+    const replies: unknown[] = [
+      { ok: true, agents: [agentEntry({ id: "a", rev: 3 })], last: 3 },
+      { ok: true, agents: [], last: 3 },
+      { ok: true, agents: [], last: 3, laufend: "a" },
+      { ok: true, agents: [], last: 3, laufend: [1, 2] },
+      { ok: true, agents: [], last: 3, laufend: ["a", null] },
+      { ok: true, lauf: 7, agents: [], last: 3, laufend: { a: 1 } },
+      { ok: true, lauf: "", agents: [], last: 3 },
+    ];
+    const call = vi.fn(async (_type: string, _data?: Record<string, unknown>) => (replies.shift() ?? { ok: true, agents: [], last: 3 }) as ApiReply);
+    const ref = { current: { call } as unknown as ApiClient };
+    const { result } = renderHook(() => useAgents(ref, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    for (let i = 0; i < 7; i++) await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
+    expect(call.mock.calls.map(([, d]) => (d as { since: number }).since)).toEqual([0, 3, 3, 3, 3, 3, 3, 3]);
+    expect(result.current.agents.map((a) => [a.id, a.status])).toEqual([["a", "laeuft"]]);
+  });
+
+  it("gekürzte laufend-Liste (50 ids): nichts wird als „unbekannt“ geschlossen", async () => {
+    const L = "d".repeat(16);
+    const ids = Array.from({ length: 50 }, (_, i) => `x${i}`);
+    let first = true;
+    const call = vi.fn(async (_type: string, _data?: Record<string, unknown>): Promise<ApiReply> => {
+      const agents = first ? [agentEntry({ id: "a", rev: 60 })] : [];
+      first = false;
+      return { ok: true, lauf: L, agents, last: 60, laufend: ids };
+    });
+    const ref = { current: { call } as unknown as ApiClient };
+    const { result } = renderHook(() => useAgents(ref, true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(AGENTS_POLL_MS); });
+    expect(result.current.agents.map((a) => a.status)).toEqual(["laeuft"]);
   });
 
   it("ruht bei verdecktem Fenster und fragt wieder, sobald es sichtbar ist", async () => {
@@ -328,6 +460,20 @@ describe("Agenten in der App", () => {
     expect(within(box()).getAllByRole("listitem")).toHaveLength(1);
     expect(within(box()).getByText("1 gesamt")).toBeInTheDocument();
   });
+
+  it("Neustart des Sprachdienstes (Mock): alte Zeilen verschwinden, nur der neue Agent steht da", async () => {
+    const sock: { current?: MockSocket } = {};
+    await start(sock, talking((m) => {
+      m.agentStart({ id: "a1", aufgabe: "Alt eins" });
+      m.agentStart({ id: "a2", aufgabe: "Alt zwei" });
+      m.agentChange("a2", { aufgabe: "Alt zwei" });
+    }));
+    await waitFor(() => expect(stageLines()).toHaveLength(2));
+    act(() => { sock.current!.agentRestart(); sock.current!.agentStart({ id: "b1", aufgabe: "Neu" }); });
+    await waitFor(() => expect(stageLines().map((l) => l.querySelector(".agent-line-task")!.textContent)).toEqual(["Neu"]), { timeout: 4000 });
+    const gets = sentOf(sock.current!, "agents.get").map((m) => (m as { since: number }).since);
+    expect(gets.slice(-2)).toEqual([3, 0]);
+  }, 10_000);
 
   it("Übersicht ohne Agenten: leerer Zustand", async () => {
     const sock: { current?: MockSocket } = {};
@@ -465,7 +611,7 @@ describe("Abfrage (useAgents): Grenzen", () => {
     const replies: ApiReply[] = [
       { ok: true, agents: [agentEntry({ id: "a", rev: 7 })], last: 3 },
       { ok: true, agents: [], last: 12 },
-      { ok: true, agents: [agentEntry({ id: "a", rev: 4, status: "fertig" })], last: 4 },
+      { ok: true, agents: [agentEntry({ id: "a", rev: 4, status: "fertig" })], last: 12 },   // last ist die höchste rev des Dienstes
     ];
     const call = vi.fn(async (_type: string, _data?: Record<string, unknown>) => replies.shift() ?? ({ ok: true, agents: [], last: 12 } as ApiReply));
     const ref = { current: { call } as unknown as ApiClient };

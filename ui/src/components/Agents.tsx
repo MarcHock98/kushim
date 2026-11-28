@@ -99,12 +99,28 @@ function useNow(on: boolean): number {
   return now;
 }
 
+const MAX_LAUFEND = 50;                                      // so viele ids nennt `laufend` höchstens (dann evtl. gekürzt)
+
+/** Ids aus `laufend` (nur ein Array aus Texten, sonst null: älterer Dienst oder kaputt). Wie die ids der Einträge bereinigt. */
+function parseLaufend(v: unknown): Set<string> | null {
+  if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) return null;
+  return new Set(v.map((x) => cleanText(x, 80)));
+}
+
+/** Laufende, die der Dienst nicht mehr als laufend nennt: Status „unbekannt“, Ende jetzt. Ohne Änderung dieselbe Liste. */
+export function markGone(list: Agent[], laufend: Set<string>, nowS: number): Agent[] {
+  if (!list.some((a) => a.status === "laeuft" && !laufend.has(a.id))) return list;
+  return list.map((a) => (a.status === "laeuft" && !laufend.has(a.id) ? { ...a, status: "unbekannt" as const, ende_ts: nowS } : a));
+}
+
 /** Abfrage von agents.get: nur verbunden, mit laufendem Sprachdienst und sichtbarem Fenster; schneller, solange Agenten laufen.
- *  Kennt der Dienst agents.get nicht (älterer Dienst), endet die Abfrage still und `supported` wird false. */
+ *  Kennt der Dienst agents.get nicht (älterer Dienst), endet die Abfrage still und `supported` wird false.
+ *  Neustart des Dienstes (anderer `lauf` oder `last` kleiner als der eigene Zähler): alles verwerfen, sofort mit since 0 neu holen. */
 export function useAgents(client: RefObject<ApiClient | null>, enabled: boolean): { agents: Agent[]; supported: boolean } {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [supported, setSupported] = useState(true);
   const lastRev = useRef(0);
+  const lauf = useRef<string | null>(null);                  // Kennung des Laufs, zu dem die lokalen Einträge gehören
   const running = useRef(false);
   running.current = agents.some((a) => a.status === "laeuft");
   useEffect(() => {
@@ -116,23 +132,39 @@ export function useAgents(client: RefObject<ApiClient | null>, enabled: boolean)
       if (stop) return;
       if (busy || document.hidden) { next(); return; }       // verdeckt: nicht abfragen, später wieder schauen
       busy = true;
-      const r = await client.current?.call("agents.get", { since: lastRev.current });
+      const since = lastRev.current;
+      const r = await client.current?.call("agents.get", { since });
       busy = false;
       if (stop) return;
       if (r && !r.ok && r.error === "unknown_type") { setSupported(false); return; }   // älterer Dienst: still aufhören
       if (r?.ok && Array.isArray(r.agents)) {
         const fresh = r.agents.map(parseAgent).filter((a): a is Agent => a !== null);
-        const last = typeof r.last === "number" && Number.isSafeInteger(r.last) && r.last > 0 ? r.last : 0;
-        if (last > 0 && last < lastRev.current && fresh.length === 0) {   // Dienst neu gestartet (Zähler kleiner): von vorn holen
+        const lastOk = typeof r.last === "number" && Number.isSafeInteger(r.last) && r.last >= 0;
+        const last = lastOk ? (r.last as number) : 0;
+        const theirs = typeof r.lauf === "string" && r.lauf !== "" ? r.lauf : null;   // fehlt: älterer Dienst, nicht zurücksetzen
+        const restarted = (theirs !== null && lauf.current !== null && theirs !== lauf.current) || (lastOk && last < lastRev.current);
+        if (theirs !== null) lauf.current = theirs;
+        if (restarted) {                                     // Dienst neu gestartet: lokale Einträge gehören zum alten Lauf
           lastRev.current = 0;
-          setAgents([]);
-          timer = setTimeout(pull, 0);
-          return;
+          if (since !== 0) {                                 // Antwort zu einem falschen since: verwerfen, sofort von vorn holen
+            setAgents([]);
+            running.current = false;
+            timer = setTimeout(pull, 0);
+            return;
+          }
         }
         lastRev.current = Math.max(lastRev.current, last, ...fresh.map((a) => a.rev));
-        if (fresh.length > 0) {
-          setAgents((old) => mergeAgents(old, fresh));
-          running.current = running.current || fresh.some((a) => a.status === "laeuft");
+        const gone = parseLaufend(r.laufend);
+        const known = gone !== null && (r.laufend as unknown[]).length < MAX_LAUFEND ? gone : null;   // gekürzte Liste: nichts schließen
+        if (restarted || fresh.length > 0 || known !== null) {
+          const nowS = Date.now() / 1000;
+          const apply = (old: Agent[]) => {
+            const merged = mergeAgents(restarted ? [] : old, fresh);
+            return known !== null ? markGone(merged, known, nowS) : merged;
+          };
+          setAgents(apply);
+          running.current = restarted ? fresh.some((a) => a.status === "laeuft" && (known === null || known.has(a.id)))
+            : running.current || fresh.some((a) => a.status === "laeuft");
         }
       }
       next();

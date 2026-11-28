@@ -152,7 +152,7 @@ h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing: .04
 .agent-line-icon { flex: none; display: inline-flex; color: var(--arc); }
 .agent-line.is-ended, .agent-line.is-ended .agent-line-icon { color: var(--text-muted); }
 .agent-line-task { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.agent-line-meta { flex: 0 1 auto; max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: var(--font-mono);
+.agent-line-meta { flex: none; white-space: nowrap; font-family: var(--font-mono);
                    font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .agent-lines-more { margin: 0; font-size: var(--fs-xs); color: var(--text-muted); }
 .agent-spin { display: inline-flex; animation: agent-spin 2.4s linear infinite; }
