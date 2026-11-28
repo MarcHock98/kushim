@@ -13,6 +13,7 @@ import { ViewCard, ViewTabs } from "./components/stage/ViewCard";
 import { ART_LABEL, hasSystem, parseItem, type View as StageView } from "./lib/stage";
 import { mergeEntries, parseEntry, Transcript, youText, type Entry } from "./components/Transcript";
 import { YouLine } from "./components/YouLine";
+import { AgentLines, AgentsPanel, useAgents } from "./components/Agents";   // Agenten-Übersicht (agents.get, nur lesen)
 import { IconFullscreen, IconFullscreenExit, IconHome, IconMemory, IconOverview, IconShield } from "./components/Icons";
 import { HaltedBanner, KillButton } from "./components/KillButton";
 import { ApiClient, type Credentials } from "./lib/api";
@@ -474,6 +475,9 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
 
   // ----- E2: Verbrauch (im kleinen Fenster und in der Übersicht) und das kleine Fenster selbst
   const usage = useUsage(client, connected, compact || view === "dashboard");
+  // Agenten von Claude Code: nur mit laufendem Sprachdienst abfragen; kennt der Dienst agents.get nicht, keine Anzeige
+  const { agents, supported: agentsOk } = useAgents(client, connected && voice.active);
+  const agentsLive = connected && voice.active && agentsOk;
   const compactBar = compact ? (
     <CompactBar state={state} level={voice.level} connected={connected} voiceActive={voice.active}
       last={entries.length > 0 ? entries[entries.length - 1] : null}
@@ -482,7 +486,8 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
       onBig={toggleCompact} onTop={onTop} onToggleTop={toggleOnTop} usage={usage} tts={voice.active ? voice.tts : null}
       view={shownView ? { id: shownView.id, titel: shownView.titel } : null} toast={toast}
       auftrag={cardAuftrag && cardAuftrag.status === "offen" ? cardAuftrag : null} auftragKey={auftragKey}
-      auftragMore={openAuftraege.length - 1} onAuftrag={(x, accept) => void decideAuftrag(x, accept)} />
+      auftragMore={openAuftraege.length - 1} onAuftrag={(x, accept) => void decideAuftrag(x, accept)}
+      agents={agentsLive ? agents : []} />
   ) : null;
   // ----- Ende E2
 
@@ -547,6 +552,7 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
                   </ul>
                 </section>
               )}
+              {connected && agentsOk && <AgentsPanel agents={agents} />}
               <aside className="overview-claude" aria-label="Claude">
                 <FolderPanel client={client} connected={connected} />
               </aside>
@@ -562,6 +568,7 @@ export function App({ load = defaultLoader }: { load?: Loader }) {
                 {!compact && <Core3D state={state} size={shownView ? coreSmall(box) : avatarSize(box)} level={voice.level} />}
                 <p className="line">{stateView.label}</p>
                 <YouLine entry={lastSpoken} />
+                {agentsLive && <AgentLines agents={agents} />}
                 {connected && !voice.active && state === "idle" && (
                   <p className="hint">Der Sprachdienst läuft nicht. Starte ihn mit „kushim talk“.</p>
                 )}

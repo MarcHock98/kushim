@@ -85,7 +85,7 @@ describe("Zeile „Du“ im Verlauf (App)", () => {
     await waitFor(() => expect(youRows()).toHaveLength(1), { timeout: 3000 });
     const actions = () => sock.current!.sent.filter((m) => !["safety.status", "voice.state", "approvals.get", "transcript.get",
       "safety.overview", "stage.get", "usage.get", "dashboard.get", "claude.folder_list", "memory.search", "setup.status",
-      "setup.checks", "werkstatt.get"].includes((m as { type: string }).type));
+      "setup.checks", "werkstatt.get", "agents.get"].includes((m as { type: string }).type));
     const before = JSON.stringify(actions());
     const row = youRows()[0];
     await act(async () => {
