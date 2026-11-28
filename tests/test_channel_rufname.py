@@ -323,7 +323,8 @@ def test_claude_argv_is_unchanged():
                     "--dangerously-load-development-channels", "server:nutzer"]
     import inspect
     assert list(inspect.signature(launch.claude_argv).parameters) == ["exe", "config", "session_id", "model", "effort",
-                                                                       "settings"]
+                                                                       "settings", "miro"]
+    assert inspect.signature(launch.claude_argv).parameters["miro"].default is False     # Miro (2026-11-29): Standard aus
 
 
 # --- cli._start_run -----------------------------------------------------------------------------
@@ -341,4 +342,5 @@ def test_rufname_of_config(cfg, name):
 def test_start_run_hands_the_name_to_launch():
     import inspect
     src = inspect.getsource(cli._start_run)
-    assert "launch.launch(exe, folder, root, model=model, effort=effort, name=_rufname_of(cfg))" in src
+    assert ("launch.launch(exe, folder, root, model=model, effort=effort, name=_rufname_of(cfg), miro=_miro_of(cfg))"
+            in src)

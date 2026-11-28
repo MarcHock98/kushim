@@ -225,7 +225,7 @@ def test_start_launches_claude_in_the_only_folder_then_talks(env, capsys):
     assert env.stopped == [EXE] and env.window.closed.is_set()                           # kushim endet: Claude und Fenster auch
     out = capsys.readouterr().out
     assert "Entwicklungs-Channel bestätigen" in out and "beendet sich alles" in out
-    assert env.options == [{"model": "sonnet", "effort": "high", "name": "kushim"}] and "Modell sonnet, Aufwand high" in out
+    assert env.options == [{"model": "sonnet", "effort": "high", "name": "kushim", "miro": False}] and "Modell sonnet, Aufwand high" in out
 
 
 def test_start_refuses_an_unknown_model_from_config_before_launching(env, capsys):

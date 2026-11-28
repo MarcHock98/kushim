@@ -3,7 +3,7 @@
 Gestartet wird `claude --session-id <uuid> --name kushim --strict-mcp-config --mcp-config run/kushim-mcp.json
 --dangerously-load-development-channels server:nutzer` im freigegebenen Arbeitsordner, unter Windows in einem eigenen
 `cmd`-Fenster ("kushim-Claude"), das offen bleibt. `--strict-mcp-config` lädt nur den Sprachkanal-Server `nutzer` (keine anderen MCP-Server
-oder Konnektoren). Claude zeigt beim Start einen Bestätigungsdialog für den Entwicklungs-Channel; den bestätigt der Nutzer.
+oder Konnektoren; nur mit config.toml [miro] aktiv = true zusätzlich Miros offizieller Server `miro`, siehe MIRO_*). Claude zeigt beim Start einen Bestätigungsdialog für den Entwicklungs-Channel; den bestätigt der Nutzer.
 Claude Code führt Sitzungen über einen Hintergrund-Dienst aus: Ohne Fenster liefe die Sitzung unsichtbar weiter. Darum merkt
 sich kushim die Sitzungs-ID (`run/claude-session.txt`), beendet die Sitzung, wenn das Fenster geschlossen wird oder kushim endet
 (`claude stop <id>`), und holt sie auf Wunsch zurück (`claude attach <id>`).
@@ -74,6 +74,36 @@ CREATE_NEW_CONSOLE = 0x00000010               # Windows: Claude bekommt ein eige
 # kushim, dazu `entwickle` (legt nur einen Vorschlag ab; angenommen wird per Klick im Fenster, Freigabe des Nutzers P7 Stufe 2,
 # 2026-11-24). Kein Platzhalter, kein Bash, kein Schreiben; jedes andere Werkzeug fragt wie gewohnt im Terminal nach.
 ALLOWED_TOOLS = (f"mcp__{SERVER_NAME}__sprich", f"mcp__{SERVER_NAME}__zeige", f"mcp__{SERVER_NAME}__entwickle")
+# Miro über Miros offiziellen MCP-Server (Freigabe des Nutzers 2026-11-28; nur mit config.toml [miro] aktiv = true).
+# Die Verbindung baut Claude Code auf (Streamable HTTP, OAuth 2.1); die Anmeldung macht der Nutzer selbst im Fenster
+# kushim-Claude mit /mcp, die Tokens verwaltet Claude Code. kushims eigener Code liest oder speichert sie nie und öffnet
+# keine Verbindung. Die Adresse steht nur hier, nie in einer Konfigurationsdatei.
+MIRO_SERVER = "miro"
+MIRO_MCP_URL = "https://mcp.miro.com/"
+# Lesen ohne Rückfrage (`--allowedTools`). Volle Namen, kein Platzhalter, nie das blanke `mcp__miro` (das gäbe alles frei).
+MIRO_READ_TOOLS = (
+    "mcp__miro__canvas_read_as_svg", "mcp__miro__canvas_search", "mcp__miro__canvas_get_canvas_composer_skill",
+    "mcp__miro__canvas_load_format_skill", "mcp__miro__content_search", "mcp__miro__board_search_boards",
+    "mcp__miro__board_show", "mcp__miro__board_get_space", "mcp__miro__content_item_list_roles", "mcp__miro__space_list",
+    "mcp__miro__space_list_boards", "mcp__miro__space_list_children", "mcp__miro__blog_post_list",
+    "mcp__miro__table_get_latest_update_history", "mcp__miro__comment_list_comments", "mcp__miro__image_get_data",
+    "mcp__miro__user_who_am_i", "mcp__miro__get_brand_context",
+)
+# Gesperrt (`--disallowedTools`, blanke Namen: das Werkzeug fehlt ganz im Angebot, auch für Unter-Agenten; nie, auch nicht
+# mit Freigabe): Teilen, Rechte, Verschieben in ein anderes Team, Import von Adressen, Rundsendung, Rückmeldung an Miro, Upload-Adressen.
+MIRO_DENY_TOOLS = (
+    "mcp__miro__board_share", "mcp__miro__space_share", "mcp__miro__board_role_update", "mcp__miro__space_role_update",
+    "mcp__miro__board_move_to_team", "mcp__miro__import-claude-design-from-url", "mcp__miro__import-claude-board-from-url",
+    "mcp__miro__create_boardcast", "mcp__miro__record_ui_feedback", "mcp__miro__image_get_upload_url",
+    "mcp__miro__canvas_get_html_upload_url",
+)
+# Rücknehmbare Änderungen, für eine spätere Freigabe per Stimme vorgesehen. Heute fragen sie wie alles Übrige über die
+# normale Freigabe von Claude Code (weder erlaubt noch gesperrt). Was weder erlaubt noch gesperrt ist, fragt immer,
+# auch jedes Werkzeug, das Miro später neu einführt.
+MIRO_VOICE_TOOLS = (
+    "mcp__miro__canvas_create_from_svg", "mcp__miro__comment_create", "mcp__miro__comment_reply",
+    "mcp__miro__comment_resolve", "mcp__miro__section_create",
+)
 # `--model` (Aliasse laut 2.1.329: fable, opus, sonnet; haiku im eingebauten Katalog) und `--effort` (low ... max).
 # Fester Satz, damit aus config.toml nie ein beliebiges Argument in die Befehlszeile gelangt.
 MODELS = ("sonnet", "opus", "haiku", "fable")
@@ -93,21 +123,28 @@ def _checked_name(name: Any) -> str:
     return rufname.DEFAULT if checked.lower() == rufname.DEFAULT else checked
 
 
-def mcp_config(python: str = sys.executable, name: str = rufname.DEFAULT) -> dict[str, Any]:
-    """Genau ein Server: der Sprachkanal unter SERVER_NAME (kein alter Name daneben). Mit eigenem (geprüftem) Rufnamen
-    kommt `--rufname <Name>` dazu; mit `kushim` oder einem ungültigen Namen genau der Eintrag ohne Rufnamen."""
+def mcp_config(python: str = sys.executable, name: str = rufname.DEFAULT, miro: bool = False) -> dict[str, Any]:
+    """Ohne Miro genau ein Server: der Sprachkanal unter SERVER_NAME (kein alter Name daneben). Mit eigenem (geprüftem)
+    Rufnamen kommt `--rufname <Name>` dazu; mit `kushim` oder einem ungültigen Namen genau der Eintrag ohne Rufnamen.
+    `miro` (nur ein echtes True): zusätzlich der Eintrag MIRO_SERVER genau als `{"type": "http", "url": MIRO_MCP_URL}`
+    (ohne headers, env oder command), und der Sprachkanal bekommt `--miro` (Anweisungen mit den Miro-Regeln)."""
     n = _checked_name(name)
-    args = ["-m", "kushim.channel"] + ([] if n == rufname.DEFAULT else ["--rufname", n])
-    return {"mcpServers": {SERVER_NAME: {"command": python, "args": args}}}
+    on = miro is True
+    args = ["-m", "kushim.channel"] + ([] if n == rufname.DEFAULT else ["--rufname", n]) + (["--miro"] if on else [])
+    servers: dict[str, Any] = {SERVER_NAME: {"command": python, "args": args}}
+    if on:
+        servers[MIRO_SERVER] = {"type": "http", "url": MIRO_MCP_URL}
+    return {"mcpServers": servers}
 
 
-def write_mcp_config(root: Path, python: str = sys.executable, name: str = rufname.DEFAULT) -> Path:
+def write_mcp_config(root: Path, python: str = sys.executable, name: str = rufname.DEFAULT, miro: bool = False) -> Path:
     """Schreibt `run/kushim-mcp.json` bei jedem Start komplett neu (atomar). Was vorher darin stand, etwa der alte
-    Servername "kushim" von vor 2026-11-28, wird nie gelesen oder übernommen, sondern ersetzt."""
+    Servername "kushim" von vor 2026-11-28 oder ein Miro-Eintrag eines früheren Starts, wird nie gelesen oder übernommen,
+    sondern ersetzt."""
     path = root / CONFIG
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(mcp_config(python, _checked_name(name)), indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(mcp_config(python, _checked_name(name), miro=miro is True), indent=2), encoding="utf-8")
     os.replace(tmp, path)
     return path
 
@@ -356,16 +393,22 @@ def check_options(model: str, effort: str) -> tuple[str, str]:
 
 
 def claude_argv(exe: Path, config: Path, session_id: str, model: str = "", effort: str = "",
-                settings: Path | None = None) -> list[str]:
+                settings: Path | None = None, miro: bool = False) -> list[str]:
     """`--allowedTools` gibt genau die drei kushim-Werkzeuge frei (Stimme, Anzeige und Vorschlag, ohne andere Wirkung). Ohne diese
     Freigabe wartet jedes `sprich` auf eine Rückfrage im Claude-Fenster, und der Nutzer hört nichts. Alles andere fragt weiter.
     `model`/`effort` (geprüft, leer = Standard) wählen Modell und Aufwand der kushim-Sitzung. `settings`: die erzeugte
-    Hook-Datei (`--settings`, nur Hooks der Agenten-Übersicht); ohne sie fehlt das Flag."""
+    Hook-Datei (`--settings`, nur Hooks der Agenten-Übersicht); ohne sie fehlt das Flag.
+    `miro` (nur ein echtes True): an `--allowedTools` hängen hinter den drei kushim-Werkzeugen die Miro-Lesewerkzeuge
+    (MIRO_READ_TOOLS), und `--disallowedTools` sperrt MIRO_DENY_TOOLS (gleiche Form: ein Wert, durch Kommas getrennt).
+    Ohne Miro ist die Liste genau wie vorher (kein `--disallowedTools`)."""
     model, effort = check_options(model, effort)
+    on = miro is True
     options = (["--model", model] if model else []) + (["--effort", effort] if effort else [])
     extra = ["--settings", str(settings)] if settings is not None else []
+    allowed = ALLOWED_TOOLS + (MIRO_READ_TOOLS if on else ())
+    denied = ["--disallowedTools", ",".join(MIRO_DENY_TOOLS)] if on else []
     return [str(exe), "--session-id", session_id, "--name", SESSION_NAME, "--strict-mcp-config", "--mcp-config", str(config),
-            *extra, *options, "--allowedTools", ",".join(ALLOWED_TOOLS),
+            *extra, *options, "--allowedTools", ",".join(allowed), *denied,
             "--dangerously-load-development-channels", f"server:{SERVER_NAME}"]
 
 
@@ -397,12 +440,14 @@ def claude_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subprocess.Popen,
            model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-           hook_test: Callable[[], None] | None = None, name: str = rufname.DEFAULT) -> Any:
+           hook_test: Callable[[], None] | None = None, name: str = rufname.DEFAULT, miro: bool = False) -> Any:
     """Startet Claude Code mit dem Channel im Ordner `folder` in einem eigenen Fenster (bewusst sichtbar: das ist die Oberfläche).
     Gibt den Fensterprozess zurück; seine Sitzungs-ID steht danach in `run/claude-session.txt`.
     `hook_test`: Selbsttest der Kanal-Sperre; mit dem echten Popen immer `kanal_hook_selbsttest` und danach
     `pruefe_hook_einstellungen` für die Einstellungsdateien von `folder` (beides nicht abschaltbar), Tests mit einem
-    Ersatz-Popen setzen ihn selbst. Wirft HookFehler, bevor irgendetwas gestartet wird."""
+    Ersatz-Popen setzen ihn selbst. Wirft HookFehler, bevor irgendetwas gestartet wird.
+    `miro` (nur ein echtes True, aus config.toml [miro] aktiv): Miro-Eintrag in der MCP-Datei und Miro-Regeln im Startbefehl."""
+    miro = miro is True
     argv_check = check_options(model, effort)                 # vor jeder Datei-Änderung: ungültige Werte starten nichts
     if hook_test is None and popen is subprocess.Popen:
         def hook_test() -> None:
@@ -410,7 +455,7 @@ def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subp
             pruefe_hook_einstellungen(einstellungs_quellen(folder))
     if hook_test is not None:
         hook_test()                                           # fail-closed: ohne funktionierende Sperre kein Start
-    config = write_mcp_config(root, name=_checked_name(name))   # Rufname nur als geprüftes Argument des Kanal-Servers
+    config = write_mcp_config(root, name=_checked_name(name), miro=miro)   # Rufname nur als geprüftes Argument des Kanal-Servers
     settings = write_hook_settings(root, folder=folder)       # Hooks, deny-Regeln, ohne Konnektoren; bei jedem Start neu
     clear_agents(root)                                        # Agenten der vorigen Sitzung nicht als diese zeigen
     (root / "run" / "channel.json").unlink(missing_ok=True)   # alte Angabe weg: der Channel dieser Sitzung trägt sich als erster ein
@@ -418,7 +463,7 @@ def launch(exe: Path, folder: Path, root: Path, popen: Callable[..., Any] = subp
     sid = str(uuid.uuid4())
     (root / SESSION_FILE).write_text(sid, encoding="utf-8")
     flags = CREATE_NEW_CONSOLE if os.name == "nt" else 0
-    return popen(visible(claude_argv(exe, config, sid, *argv_check, settings=settings)), cwd=str(folder), env=claude_env(),
+    return popen(visible(claude_argv(exe, config, sid, *argv_check, settings=settings, miro=miro)), cwd=str(folder), env=claude_env(),
                  creationflags=flags)
 
 

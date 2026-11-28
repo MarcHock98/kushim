@@ -79,6 +79,25 @@ def _assistent_name(raw: object) -> tuple[str, str]:
         return "", NAME_INVALID
 
 
+MIRO_INVALID = "Miro-Schalter ungültig (nur true oder false), Miro bleibt aus"
+
+
+def _miro_aktiv(section: object) -> tuple[bool, str]:
+    """[miro] aktiv aus der Datei: (an, Hinweis). Nur ein echter Wahrheitswert gilt. Abschnitt oder Eintrag fehlt:
+    (False, ""); `false`: (False, ""); `true`: (True, ""); alles andere (Text "true", Zahl 1, Abschnitt keine Tabelle):
+    (False, MIRO_INVALID)."""
+    if section is None:
+        return False, ""
+    if not isinstance(section, dict):
+        return False, MIRO_INVALID
+    raw = section.get("aktiv", False)
+    if raw is True:
+        return True, ""
+    if raw is False:
+        return False, ""
+    return False, MIRO_INVALID
+
+
 def effective_name(cfg: "Config | None") -> str:
     """Der wirksame Rufname: der Eintrag aus `cfg`, sonst „kushim“ (`rufname.DEFAULT`)."""
     from . import rufname
@@ -100,6 +119,8 @@ class Config:
     claude_effort: str = "high"    # Aufwand (--effort); "" = Standard von Claude Code
     assistent_name: str = ""       # Rufname ([assistent] name), geprüft mit rufname.check; "" = Standard „kushim“
     assistent_name_note: str = ""  # Hinweis für doctor, wenn der Eintrag ungültig war (dann gilt kushim)
+    miro_aktiv: bool = False       # Miro über Miros MCP-Server ([miro] aktiv), nur ein echtes true schaltet an; gilt ab dem nächsten Start
+    miro_note: str = ""            # Hinweis für doctor, wenn der Eintrag ungültig war (dann bleibt Miro aus)
     path: Path | None = field(default=None, repr=False)
 
     @classmethod
@@ -119,6 +140,7 @@ class Config:
         assistent = data.get("assistent", {})
         assistent = assistent if isinstance(assistent, dict) else {}
         name, note = _assistent_name(assistent.get("name", ""))
+        miro, miro_note = _miro_aktiv(data.get("miro"))
         return cls(
             memory_location=mem.get("location", cls.memory_location),
             backup_target=bak.get("target", ""),
@@ -131,6 +153,8 @@ class Config:
             claude_effort=effort.strip().lower() if isinstance(effort, str) else repr(effort),
             assistent_name=name,
             assistent_name_note=note,
+            miro_aktiv=miro,
+            miro_note=miro_note,
             path=path,
         )
 

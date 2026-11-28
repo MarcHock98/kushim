@@ -183,6 +183,12 @@ def _rufname_of(cfg) -> str:
         return rufname.DEFAULT
 
 
+def _miro_of(cfg) -> bool:
+    """Schalter [miro] aktiv aus der geladenen Konfiguration (Feld `miro_aktiv`): nur ein echtes True gilt; fehlt das Feld
+    oder ist es etwas anderes: aus."""
+    return getattr(cfg, "miro_aktiv", False) is True
+
+
 def _start_run(args, cfg: Config, root) -> int:
     """`kushim start [ordner]`: Claude Code mit dem kushim-Channel im freigegebenen Ordner (eigenes Fenster), dann `kushim talk`."""
     from .channel import launch
@@ -244,7 +250,7 @@ def _start_run(args, cfg: Config, root) -> int:
     restart_asked = threading.Event()
     (root / launch.RESTART_FILE).unlink(missing_ok=True)   # alte Marke gilt nicht für diesen Start
     try:
-        window = launch.launch(exe, folder, root, model=model, effort=effort, name=_rufname_of(cfg))
+        window = launch.launch(exe, folder, root, model=model, effort=effort, name=_rufname_of(cfg), miro=_miro_of(cfg))
     except launch.HookFehler as e:                    # Selbsttest der Kanal-Sperre für Unter-Agenten: ohne sie kein Start
         print(f"kushim startet Claude nicht: {e}. Die Sperre verhindert, dass Unter-Agenten über kushims Stimme oder "
               "Fenster sprechen; ohne sie wäre das möglich. Prüfe src/kushim/channel/kanal_hook.py und kushims Python.")
@@ -681,6 +687,9 @@ def _main(argv: list[str] | None = None) -> int:
         from .config import effective_name
         print(f"[Hinweis] {cfg.assistent_name_note}" if cfg.assistent_name_note
               else f"[ok]    Rufname: {effective_name(cfg)}")      # nur Anzeige, ändert das Ergebnis nicht
+        from .doctor import miro_lines
+        for line in miro_lines(cfg):                                # nur Anzeige, ändert das Ergebnis nicht
+            print(line)
         return 0 if all(c.ok for c in results) else 1
     if args.cmd == "voice":
         from .voice import audio
